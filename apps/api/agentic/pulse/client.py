@@ -57,6 +57,20 @@ def eta_seconds(report: dict[str, Any]) -> float | None:
     return None
 
 
+def age_text(seconds: Any) -> str:
+    try:
+        s = max(0, int(float(seconds)))
+    except (TypeError, ValueError):
+        return "earlier"
+    if s < 120:
+        return "just now"
+    if s < 3600:
+        return f"{s // 60} minutes ago"
+    if s < 172800:
+        return f"{s // 3600} hour{'s' if s >= 7200 else ''} ago"
+    return f"{s // 86400} days ago"
+
+
 async def _call(method: str, path: str, **kw: Any) -> httpx.Response:
     if not configured():
         raise PulseError("Grey Pulse is not connected (no PULSE_URL / PULSE_API_KEY).")
@@ -79,19 +93,22 @@ async def _call(method: str, path: str, **kw: Any) -> httpx.Response:
     return r
 
 
-async def start_post_report(url: str, lang: str = "en", comments_max: int = 300) -> dict[str, Any]:
-    r = await _call(
-        "POST",
-        "/api/products/post",
-        json={"lang": lang, "params": {"url": url, "comments_max": comments_max}},
-    )
+async def start_post_report(
+    url: str, lang: str = "en", comments_max: int = 300, refresh: bool = False
+) -> dict[str, Any]:
+    """Pulse gives the report it already has for this post (reused, age_s) unless refresh."""
+    params: dict[str, Any] = {"url": url, "comments_max": comments_max}
+    if refresh:
+        params["refresh"] = True
+    r = await _call("POST", "/api/products/post", json={"lang": lang, "params": params})
     return r.json()
 
 
 async def start_topic_report(
-    query: str, topic_id: int | None = None, days: int = 30, lang: str = "en"
+    query: str, topic_id: int | None = None, days: int = 30, lang: str = "en", refresh: bool = False
 ) -> dict[str, Any]:
-    body: dict[str, Any] = {"query": query, "days": days, "lang": lang}
+    """Pulse gives the matched topic's newest report (reused, age_s) unless refresh."""
+    body: dict[str, Any] = {"query": query, "days": days, "lang": lang, "refresh": refresh}
     if topic_id:
         body["topic_id"] = topic_id
     r = await _call("POST", "/api/service/topic-report", json=body)

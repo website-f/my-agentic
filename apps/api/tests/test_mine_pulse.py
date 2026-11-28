@@ -25,12 +25,19 @@ def pulse(monkeypatch):
     monkeypatch.setattr(settings, "pulse_api_key", "pk_test")
     calls = {}
 
-    async def start_post(url, lang="en", comments_max=300):
+    async def start_post(url, lang="en", comments_max=300, refresh=False):
         calls["post"] = (url, lang, comments_max)
-        return {"id": 41, "status": "queued", "eta_s": 150}
+        calls["refresh"] = refresh
+        if calls.get("reuse_ready") and not refresh:
+            return {"id": 26, "status": "ready", "title": "Analisis hantaran: Dato Contoh - 28 November 2026", "reused": True, "age_s": 7300}
+        if calls.get("reuse_live") and not refresh:
+            return {"id": 27, "status": "building", "reused": True, "age_s": 30, "eta_s": 60}
+        return {"id": 41, "status": "queued", "eta_s": 150, "reused": False}
 
-    async def start_topic(query, topic_id=None, days=30, lang="en"):
+    async def start_topic(query, topic_id=None, days=30, lang="en", refresh=False):
         calls["topic"] = (query, topic_id, days, lang)
+        if calls.get("topic_ready") and not refresh:
+            return {"product_id": 50, "topic_id": 9, "topic_name": "Banjir Kelantan", "status": "ready", "reused": True, "age_s": 600, "eta_s": 0, "days": 30}
         return {"product_id": 42, "topic_id": 9, "topic_name": "Banjir Kelantan", "created_topic": True, "eta_s": 5400, "status": "queued", "note": "Collecting first."}
 
     monkeypatch.setattr(pulse_client, "start_post_report", start_post)
@@ -155,3 +162,46 @@ def test_the_topic_report_is_the_owners_and_the_post_report_is_for_assistant_acc
 
     assert "social_topic_report" in runtime.private_tools()
     assert "social_media_report" not in runtime.private_tools()
+
+
+async def test_the_same_post_or_topic_again_gives_the_existing_report_at_once(client, llm, temporal, pulse, monkeypatch):
+    o = await office(client)
+    a = await new_agent(client, o, "Chief", "Management")
+    await valkey().delete(watch.KEY)
+    fetched = []
+
+    async def pdf(rid):
+        fetched.append(rid)
+        return b"%PDF-1.4 old report"
+
+    monkeypatch.setattr(pulse_client, "pdf", pdf)
+    async with SessionLocal() as db:
+        sid = await _session(db, a["id"])
+        ctx = await _ctx(db, a["id"], sid)
+        pulse["reuse_ready"] = True
+        out = await TOOLS["social_media_report"].handler(ctx, {"url": FB})
+        assert "already has this report" in out and "2 hours ago" in out and "NOT run again" in out
+        fid = out.split("file ")[1].split(".")[0]
+        f = await db.get(DocFile, fid)
+        assert f.folder == "Pulse reports" and f.agent_id == a["id"] and fetched == [26]
+        assert 26 not in await watch.pending() and pulse["refresh"] is False
+        # asked a third time: the same file from Files, no download
+        out = await TOOLS["social_media_report"].handler(ctx, {"url": FB})
+        assert fid in out and fetched == [26]
+        # an update is asked for: a new run
+        out = await TOOLS["social_media_report"].handler(ctx, {"url": FB, "refresh": True})
+        assert "started the post analysis" in out and pulse["refresh"] is True and 41 in await watch.pending()
+        # one still being built is followed, not started again
+        pulse["reuse_ready"], pulse["reuse_live"] = False, True
+        out = await TOOLS["social_media_report"].handler(ctx, {"url": FB})
+        assert "already making this report" in out and 27 in await watch.pending()
+        # a topic with a ready report
+        pulse["topic_ready"] = True
+        out = await TOOLS["social_topic_report"].handler(ctx, {"topic": "banjir kelantan"})
+        assert "already has this report" in out and "last 30 days" in out and fetched[-1] == 50
+    await valkey().delete(watch.KEY)
+
+
+def test_age_text():
+    assert pulse_client.age_text(30) == "just now" and pulse_client.age_text(600) == "10 minutes ago"
+    assert pulse_client.age_text(7300) == "2 hours ago" and pulse_client.age_text(3 * 86400) == "3 days ago"

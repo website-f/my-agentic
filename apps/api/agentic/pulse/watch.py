@@ -101,7 +101,7 @@ async def _post(w: dict[str, Any], text: str, file_id: str | None) -> None:
             await db.commit()
 
 
-async def _save_pdf(w: dict[str, Any], rid: int, title: str, data: bytes) -> str:
+async def save_pdf(w: dict[str, Any], rid: int, title: str, data: bytes) -> str:
     from ..documents import service as doc_service
     from ..models import Agent
 
@@ -139,7 +139,7 @@ async def check(rid: int, w: dict[str, Any]) -> str:
     title = str(rep.get("title") or w["label"])
     if status == "ready":
         data = await client.pdf(rid)
-        fid = await _save_pdf(w, rid, title, data)
+        fid = await save_pdf(w, rid, title, data)
         mins = max(1, round((time.time() - w["started"]) / 60))
         await _post(
             w,
