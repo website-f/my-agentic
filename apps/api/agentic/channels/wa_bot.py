@@ -557,6 +557,37 @@ async def group_context(
     return "\n\n".join(parts), people
 
 
+ATTACH_TTL = 900
+
+
+def _attach_key(session_id: str) -> str:
+    return f"wa:attach:{session_id}"
+
+
+async def attach(session_id: str | None, file_id: str) -> None:
+    """My Agentic: a tool hands over a file that must go with this turn's WhatsApp answer even
+    when the AI's reply does not name it (an existing file: a Grey Pulse report made before)."""
+    if not session_id or not file_id:
+        return
+    try:
+        await valkey().rpush(_attach_key(session_id), file_id)
+        await valkey().expire(_attach_key(session_id), ATTACH_TTL)
+    except Exception:  # noqa: BLE001 - valkey away: the reply may still name the file
+        log.warning("could not mark %s to attach", file_id, exc_info=True)
+
+
+async def _attached(session_id: str | None) -> list[str]:
+    if not session_id:
+        return []
+    try:
+        key = _attach_key(session_id)
+        ids = await valkey().lrange(key, 0, -1)
+        await valkey().delete(key)
+    except Exception:  # noqa: BLE001
+        return []
+    return [i.decode() if isinstance(i, bytes) else str(i) for i in ids]
+
+
 async def _send_files(
     db: AsyncSession,
     ch: Channel,
@@ -565,6 +596,7 @@ async def _send_files(
     since: datetime,
     answer: str,
     quote: str = "",
+    session_id: str | None = None,
 ) -> int:
     """My Agentic: after an answer, the files the agent made in that turn, and any file it
     named by id (fl_...), are sent into the chat as WhatsApp documents. Returns how many."""
@@ -585,7 +617,12 @@ async def _send_files(
             .order_by(DocFile.created_at)
         )
     ).all()
-    named_ids = [i for i in dict.fromkeys(FILE_ID.findall(answer)) if i not in {f.id for f in made}]
+    handed = await _attached(session_id)  # files a tool marked for this answer (attach)
+    named_ids = [
+        i
+        for i in dict.fromkeys([*handed, *FILE_ID.findall(answer)])
+        if i not in {f.id for f in made}
+    ]
     named = [
         f
         for f in [await db.get(DocFile, i) for i in named_ids]
@@ -988,7 +1025,7 @@ async def _handle(db: AsyncSession, ch: Channel, msg: Inbound, link: ChannelLink
         answer, tags = tag(answer, people)  # "@Ali" becomes a real WhatsApp tag
     await _reply(db, ch, where, f"{said}*{agent.name}*: {answer}", key, quote, tags)
     # My Agentic: the files the agent made (a quotation PDF...) or named arrive as documents.
-    await _send_files(db, ch, where, agent, started, answer, quote)
+    await _send_files(db, ch, where, agent, started, answer, quote, session.id)
     if member is not None:  # their AI use counts against their own daily limit
         await _count(member.id, "tok", await _tokens_since(db, agent.id, started))
     elif reply is not None and reply.message_id is not None:

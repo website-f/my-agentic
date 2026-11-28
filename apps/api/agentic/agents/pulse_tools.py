@@ -62,6 +62,9 @@ async def _reused(ctx: ToolContext, rep: dict[str, Any], rid: int, label: str) -
             fid = await _existing_file(ctx, rid, title)
         except client.PulseError as e:
             return f"Error: Pulse has the report ({rid}) but the PDF did not come: {e}"
+        from ..channels import wa_bot
+
+        await wa_bot.attach(ctx.session_id, fid)  # sent with the WhatsApp answer, named or not
         return (
             f"Grey Pulse already has this report: {title} (report {rid}, made {age}), file {fid}. "
             "It was NOT run again (no new crawl). The PDF is attached here (name the file id).\n"

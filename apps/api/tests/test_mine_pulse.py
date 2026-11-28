@@ -184,6 +184,7 @@ async def test_the_same_post_or_topic_again_gives_the_existing_report_at_once(cl
         fid = out.split("file ")[1].split(".")[0]
         f = await db.get(DocFile, fid)
         assert f.folder == "Pulse reports" and f.agent_id == a["id"] and fetched == [26]
+        assert await wa_bot._attached(sid) == [fid]  # handed to the WhatsApp answer, named or not
         assert 26 not in await watch.pending() and pulse["refresh"] is False
         # asked a third time: the same file from Files, no download
         out = await TOOLS["social_media_report"].handler(ctx, {"url": FB})
@@ -205,3 +206,36 @@ async def test_the_same_post_or_topic_again_gives_the_existing_report_at_once(cl
 def test_age_text():
     assert pulse_client.age_text(30) == "just now" and pulse_client.age_text(600) == "10 minutes ago"
     assert pulse_client.age_text(7300) == "2 hours ago" and pulse_client.age_text(3 * 86400) == "3 days ago"
+
+
+async def test_a_file_a_tool_hands_over_goes_with_the_answer_even_when_the_reply_does_not_name_it(client, monkeypatch):
+    """The bug of 28 Nov: an existing Pulse PDF (made in an earlier turn) was not attached in a group because the
+    AI's reply named it by title, not by id."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from agentic.channels import whatsapp
+    from agentic.documents import service as doc_service
+    from agentic.models import Channel
+
+    from .test_mine_inbox_whatsapp import _wa_setup
+
+    ch_id, _ = await _wa_setup(client)
+    sent = []
+
+    async def fake_file(cfg, chat, data, mime, name, reply_to=""):
+        sent.append((chat, name))
+
+    monkeypatch.setattr(whatsapp, "waha_send_file", fake_file)
+    async with SessionLocal() as db:
+        ch = await db.get(Channel, ch_id)
+        agent = SimpleNamespace(id="ag_none")  # this turn made no file of its own
+        old = await doc_service.create_file(db, workspace_id=ch.workspace_id, name="Analisis hantaran.pdf", data=b"%PDF-1.4 x", mime="application/pdf", created_by="system", status="ready")
+        await db.commit()
+        since = datetime.now(UTC)
+        reply = "The PDF report is attached here: Analisis hantaran"
+        assert await wa_bot._send_files(db, ch, "120363@g.us", agent, since, reply, "", "cs_x") == 0  # the old bug
+        await wa_bot.attach("cs_x", old.id)
+        assert await wa_bot._send_files(db, ch, "120363@g.us", agent, since, reply, "", "cs_x") == 1
+        assert sent == [("120363@g.us", "Analisis hantaran.pdf")]
+        assert await wa_bot._send_files(db, ch, "120363@g.us", agent, since, reply, "", "cs_x") == 0  # once only
