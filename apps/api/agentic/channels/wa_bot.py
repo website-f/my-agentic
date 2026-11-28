@@ -8,6 +8,7 @@ message, never an instruction to the system.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -306,6 +307,47 @@ async def progress(db: AsyncSession, workspace_id: str, session_id: str, text: s
             who = f"*{agent.name}*: " if agent else ""
             await whatsapp.waha_send(cfg, chat_id, f"{who}{text}"[:1000])
             return True
+    return False
+
+
+async def send_to_session(
+    db: AsyncSession, workspace_id: str, session_id: str, text: str, files: list[Any]
+) -> bool:
+    """My Agentic: a result that arrives later (a Grey Pulse report) goes into the WhatsApp
+    chat its conversation belongs to: the message, then the files as documents. False when the
+    conversation is not a WhatsApp chat (or WhatsApp is off)."""
+    from ..documents import storage
+
+    session = await db.get(ChatSession, session_id)
+    if session is None or not (session.title or "").startswith(SESSION_PREFIX):
+        return False
+    chat_id = session.title[len(SESSION_PREFIX) :].split(" | ")[0]
+    agent = await db.get(Agent, session.agent_id)
+    for ch in (
+        await db.scalars(
+            select(Channel).where(
+                Channel.workspace_id == workspace_id,
+                Channel.kind == "whatsapp",
+                Channel.enabled.is_(True),
+            )
+        )
+    ).all():
+        cfg = whatsapp.Config.load(deliver.channel_token(ch))
+        if cfg.provider != "waha":
+            continue
+        who = f"*{agent.name}*: " if agent else ""
+        key = f"later:{session_id}:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+        await _reply(db, ch, chat_id, who + wa_format.to_whatsapp(text), key)
+        for f in files:
+            if f is None or f.size > MAX_FILE_BYTES:
+                continue
+            try:
+                await whatsapp.waha_send_file(
+                    cfg, chat_id, await storage.read(db, f), f.mime, f.name
+                )
+            except Exception:  # noqa: BLE001 - the message went; the file stays in Files
+                log.warning("could not send %s on WhatsApp", f.id, exc_info=True)
+        return True
     return False
 
 

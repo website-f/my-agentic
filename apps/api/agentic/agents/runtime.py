@@ -44,6 +44,7 @@ from ..models import (
     User,
     Workspace,
 )
+from ..pulse import client as pulse_client
 from ..services import events, prefs
 from ..skills import routines
 from ..skills import store as skills_store
@@ -445,7 +446,7 @@ def private_tools() -> frozenset[str]:
 
     return frozenset(
         {*MAIL_TOOLS, *TEAMS_TOOLS, *PC_TOOLS, *ASSISTANT_ONLY, *(t.name for t in INBOX_TOOLS)}
-        | {"browser_login", "save_format", "work_in_background"}
+        | {"browser_login", "save_format", "work_in_background", "social_topic_report"}
     )
 
 
@@ -2195,6 +2196,16 @@ WHATSAPP_FILES_NOTE = (
 )
 
 
+# My Agentic: a social-media post link goes to Grey Pulse (agents/pulse_tools.py); a plain
+# fetch of those platforms returns a login wall or the first line only.
+SOCIAL_NOTE = (
+    "[This message has a social-media post link. To analyse or summarise it, or say what "
+    "people say about it, call social_media_report with the link (Grey Pulse reads the post "
+    "and its comments and sends a PDF here), then tell the person the estimated time. Do not "
+    "use web_fetch or the browser for it.]"
+)
+
+
 async def _backup_reply(
     db: AsyncSession, ws: Workspace, agent: Agent, history: list[AgentMessage]
 ) -> gateway.GatewayReply | None:
@@ -2446,6 +2457,8 @@ async def _chat_turn(
     block = f"{block}\n\n{note}" if block else note
     if (session.title or "").startswith(WHATSAPP_TITLE):
         block = f"{block}\n\n{WHATSAPP_FILES_NOTE}" if block else WHATSAPP_FILES_NOTE
+    if pulse_client.configured() and pulse_client.social_links(text):
+        block = f"{block}\n\n{SOCIAL_NOTE}" if block else SOCIAL_NOTE
     ctx = ToolContext(
         db=db, agent=agent, workspace=ws, task=None, person=session.user_id, session_id=session.id
     )

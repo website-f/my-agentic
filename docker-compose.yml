@@ -57,6 +57,9 @@ x-app-env: &app-env
   AGENTIC_WAHA_URL: ${AGENTIC_WAHA_URL:-http://waha:3000}
   AGENTIC_WAHA_API_KEY: ${AGENTIC_WAHA_API_KEY:-dev-waha-key}
   AGENTIC_INTERNAL_API_URL: http://api:8501
+  # My Agentic: Grey Pulse social-media reports (agentic/pulse); the key stays in .env.
+  AGENTIC_PULSE_URL: ${AGENTIC_PULSE_URL:-https://pulse.greydivisiongroup.com}
+  AGENTIC_PULSE_API_KEY: ${AGENTIC_PULSE_API_KEY:-}
   # P39: the private metasearch for web_search and research_gather (worker only). Empty =
   # Brave / Tavily keys if set, else DuckDuckGo (which often answers bots with a captcha).
   AGENTIC_SEARXNG_URL: ${AGENTIC_SEARXNG_URL:-http://searxng:8080}

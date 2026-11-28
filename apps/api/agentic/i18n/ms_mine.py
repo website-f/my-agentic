@@ -57,6 +57,10 @@ MS_MINE: dict[str, str] = {
     "Work on it in the background": "Buat di latar belakang",
     "Check if a text is AI-written": "Semak sama ada teks ditulis oleh AI",
     "Edit writing to sound natural": "Sunting tulisan supaya kedengaran semula jadi",
+    "Analyse a social-media post": "Analisis hantaran media sosial",
+    "Social-media topic report": "Laporan topik media sosial",
+    "Social report status": "Status laporan sosial",
+    "Grey Pulse topics": "Topik Grey Pulse",
     "{name}, you have reached today's limit for the assistant. Try again tomorrow.": (
         "{name}, anda telah mencapai had hari ini untuk pembantu. Cuba lagi esok."
     ),

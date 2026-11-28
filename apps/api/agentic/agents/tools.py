@@ -366,6 +366,13 @@ async def _read_in_browser(ctx: ToolContext, url: str) -> "CleanPage | None":
 
 async def _web_fetch(ctx: ToolContext, args: dict[str, Any]) -> str:
     url = str(args.get("url", ""))
+    from ..pulse import client as pulse
+
+    if pulse.configured() and pulse.social_links(url):  # My Agentic: Grey Pulse reads these
+        return (
+            "Error: this is a social-media link; the platforms block plain fetching. Use "
+            "social_media_report(url) instead: Grey Pulse reads the post and its comments."
+        )
     why = str(args.get("why", "")).strip()
     if args.get("site_overview"):
         overview = await _site_overview(url)
@@ -1536,6 +1543,11 @@ TOOLS.update({t.name: t for t in FILE_EDIT_TOOLS})
 from .academic_tools import ACADEMIC_TOOLS  # noqa: E402
 
 TOOLS.update({t.name: t for t in ACADEMIC_TOOLS})
+
+# My Agentic: social-media post and topic reports from Grey Pulse (pulse/).
+from .pulse_tools import PULSE_TOOLS  # noqa: E402
+
+TOOLS.update({t.name: t for t in PULSE_TOOLS})
 
 # P24: what documents the agent's company has (folders, kinds, files; held-back ones counted).
 from .company_tools import COMPANY_TOOLS  # noqa: E402
