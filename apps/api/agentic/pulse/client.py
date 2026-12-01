@@ -131,3 +131,116 @@ async def pdf(report_id: int) -> bytes:
     if not r.content.startswith(b"%PDF"):
         raise PulseError("Grey Pulse did not return a PDF.")
     return r.content
+
+
+async def report_full(report_id: int) -> dict[str, Any]:
+    r = await _call("GET", f"/api/products/{int(report_id)}", params={"full": "true"})
+    return r.json()
+
+
+_L = {
+    "en": {
+        "one": "In one line",
+        "sent": "Comment sentiment",
+        "read": "{n} of {total} comments read",
+        "stance": "Stance on the post",
+        "themes": "Main themes",
+        "claims": "What the post claims",
+        "risks": "Risks",
+        "pdf": "The full report is in the PDF.",
+        "pos": "positive",
+        "neu": "neutral",
+        "neg": "negative",
+        "support": "support",
+        "oppose": "oppose",
+        "by": "By",
+    },
+    "ms": {
+        "one": "Ringkasnya",
+        "sent": "Sentimen komen",
+        "read": "{n} daripada {total} komen dibaca",
+        "stance": "Pendirian terhadap hantaran",
+        "themes": "Tema utama",
+        "claims": "Dakwaan dalam hantaran",
+        "risks": "Risiko",
+        "pdf": "Laporan penuh dalam PDF.",
+        "pos": "positif",
+        "neu": "neutral",
+        "neg": "negatif",
+        "support": "sokong",
+        "oppose": "tentang",
+        "by": "Oleh",
+    },
+}
+
+
+def _pct(part: Any, whole: Any) -> str:
+    try:
+        return f"{round(100 * float(part) / float(whole))}%"
+    except (TypeError, ValueError, ZeroDivisionError):
+        return "?"
+
+
+def highlights(rep: dict[str, Any]) -> str:
+    """A short WhatsApp summary of a finished report (sent with its PDF): Pulse's own `summary`
+    block when it has one, else the post report's text and figures. '' when nothing usable."""
+    data = rep.get("data") or {}
+    lab = _L["ms" if rep.get("lang") == "ms" else "en"]
+    out: list[str] = []
+    s = data.get("summary") if isinstance(data.get("summary"), dict) else None
+    if s:
+        if s.get("headline"):
+            out.append(f"*{lab['one']}:* {s['headline']}")
+        sent = s.get("sentiment") or {}
+        if sent:
+            out.append(
+                f"*{lab['sent']}:* 👍 {sent.get('positive', '?')} · "
+                f"😐 {sent.get('neutral', '?')} · 👎 {sent.get('negative', '?')}"
+            )
+        themes = [t for t in s.get("top_themes") or [] if isinstance(t, dict)][:4]
+        if themes:
+            out.append(f"*{lab['themes']}:*")
+            out += [f"{i}. {t.get('name')} ({t.get('share')})" for i, t in enumerate(themes, 1)]
+        for k in (s.get("key_points") or [])[:4]:
+            out.append(f"• {k}")
+        if s.get("risk"):
+            out.append(f"*{lab['risks']}:* {s['risk']}")
+    elif data.get("stats") or data.get("text"):
+        text, st = data.get("text") or {}, data.get("stats") or {}
+        author = data.get("author") or {}
+        if author.get("named") and author.get("name"):
+            out.append(f"{lab['by']}: {author['name']}")
+        if text.get("one_line"):
+            out.append(f"*{lab['one']}:* {text['one_line']}")
+        sent, n = st.get("sent") or {}, st.get("n") or 0
+        if sent and n:
+            eng = st.get("engagement") or {}
+            out.append(
+                f"*{lab['sent']}* ({lab['read'].format(n=n, total=eng.get('comments') or n)}): "
+                f"👍 {_pct(sent.get('pos'), n)} {lab['pos']} · 😐 {_pct(sent.get('neu'), n)} "
+                f"{lab['neu']} · 👎 {_pct(sent.get('neg'), n)} {lab['neg']}"
+            )
+        stance = st.get("stance") or {}
+        if stance and n:
+            out.append(
+                f"*{lab['stance']}:* {lab['support']} {_pct(stance.get('support'), n)}, "
+                f"{lab['oppose']} {_pct(stance.get('oppose'), n)}"
+            )
+        themes = [t for t in st.get("themes") or [] if isinstance(t, dict)][:4]
+        if themes and n:
+            out.append(f"*{lab['themes']}:*")
+            out += [
+                f"{i}. {t.get('label') or t.get('name') or str(t.get('note', ''))[:60]} "
+                f"({_pct(t.get('n'), n)})"
+                for i, t in enumerate(themes, 1)
+            ]
+        claims = [c for c in text.get("claims") or [] if c][:3]
+        if claims:
+            out.append(f"*{lab['claims']}:*")
+            out += [f"• {c}" for c in claims]
+        risks = [r for r in text.get("risks") or [] if r][:2]
+        if risks:
+            out.append(f"*{lab['risks']}:* " + " ".join(risks))
+    if not out:
+        return ""
+    return "\n".join([*out, "", lab["pdf"]])

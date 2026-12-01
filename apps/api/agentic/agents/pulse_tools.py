@@ -65,12 +65,22 @@ async def _reused(ctx: ToolContext, rep: dict[str, Any], rid: int, label: str) -
         from ..channels import wa_bot
 
         await wa_bot.attach(ctx.session_id, fid)  # sent with the WhatsApp answer, named or not
+        try:
+            hl = client.highlights(await client.report_full(rid))
+        except client.PulseError:
+            hl = ""
+        shown = (
+            "\nHighlights (send them as they are, under one line saying it is the existing "
+            f"report from {age}):\n{hl}\n"
+            if hl
+            else ""
+        )
         return (
             f"Grey Pulse already has this report: {title} (report {rid}, made {age}), file {fid}. "
             "It was NOT run again (no new crawl). The PDF is attached here (name the file id).\n"
             "Tell the person in their language that this is the existing report from "
             f"{age}, and that they can ask for an update if they want fresh data "
-            "(then call again with refresh=true)."
+            "(then call again with refresh=true)." + shown
         )
     if int(rid) not in await watch.pending():
         await watch.add(

@@ -239,3 +239,20 @@ async def test_a_file_a_tool_hands_over_goes_with_the_answer_even_when_the_reply
         assert await wa_bot._send_files(db, ch, "120363@g.us", agent, since, reply, "", "cs_x") == 1
         assert sent == [("120363@g.us", "Analisis hantaran.pdf")]
         assert await wa_bot._send_files(db, ch, "120363@g.us", agent, since, reply, "", "cs_x") == 0  # once only
+
+
+def test_highlights_from_a_post_report_and_from_a_summary_block():
+    post = {"lang": "en", "data": {
+        "author": {"named": True, "name": "Public Page"},
+        "text": {"one_line": "Mixed reactions, more opposition.", "claims": ["Parliament may dissolve in December."], "risks": ["1 hateful comment."]},
+        "stats": {"n": 100, "sent": {"pos": 38, "neu": 26, "neg": 36}, "stance": {"support": 38, "oppose": 46},
+                  "engagement": {"comments": 400}, "themes": [{"label": "Prayers and hope", "n": 30}, {"label": "Party support", "n": 20}]},
+    }}
+    hl = pulse_client.highlights(post)
+    assert "By: Public Page" in hl and "100 of 400 comments read" in hl and "38% positive" in hl
+    assert "1. Prayers and hope (30%)" in hl and "support 38%, oppose 46%" in hl and hl.endswith("The full report is in the PDF.")
+    brief = {"lang": "ms", "data": {"summary": {"headline": "Sentimen bercampur", "sentiment": {"positive": "40%", "neutral": "30%", "negative": "30%"},
+                                                "top_themes": [{"name": "Harga", "share": "25%"}], "key_points": ["Isu harga paling banyak"], "risk": "Rendah"}}}
+    hb = pulse_client.highlights(brief)
+    assert "*Ringkasnya:* Sentimen bercampur" in hb and "1. Harga (25%)" in hb and "Laporan penuh dalam PDF." in hb
+    assert pulse_client.highlights({"data": {}}) == ""

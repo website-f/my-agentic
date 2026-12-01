@@ -141,11 +141,12 @@ async def check(rid: int, w: dict[str, Any]) -> str:
         data = await client.pdf(rid)
         fid = await save_pdf(w, rid, title, data)
         mins = max(1, round((time.time() - w["started"]) / 60))
-        await _post(
-            w,
-            f"✅ *{title}* is ready (Grey Pulse, {mins} min). The full report is in the PDF.",
-            fid,
-        )
+        try:
+            hl = client.highlights(await client.report_full(rid))
+        except client.PulseError:
+            hl = ""
+        head = f"✅ *{title}* is ready (Grey Pulse, {mins} min)."
+        await _post(w, f"{head}\n\n{hl}" if hl else f"{head} The full report is in the PDF.", fid)
         return "delivered"
     if status in ("failed", "cancelled"):
         why = rep.get("error") or status
