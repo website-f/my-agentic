@@ -203,6 +203,8 @@ class ConnectIn(BaseModel):
     with_new_chats: bool = False
     # P118: connect another Microsoft account (personal or shared) beside the main one.
     another: bool = False
+    # My Agentic: a personal Outlook.com / Hotmail account: mail and calendar only.
+    mail_only: bool = False
 
 
 @router.post(f"{BASE}/connect")
@@ -231,6 +233,7 @@ async def microsoft_connect(
             with_files=bool(body and body.with_files),
             with_new_chats=bool(body and body.with_new_chats),
             another=bool(body and body.another),
+            mail_only=bool(body and body.mail_only),
         )
     except NotConfigured as e:
         raise api_error(status.HTTP_409_CONFLICT, "not_configured", str(e)) from e
@@ -364,9 +367,11 @@ async def microsoft_callback(
         return back(
             "error",
             tr(
-                "Microsoft did not accept this account here: the office's Microsoft app takes "
-                "work accounts only. Add a personal mailbox (Outlook.com, Gmail) under Other email "
-                "accounts instead, or ask your admin to allow personal Microsoft accounts."
+                "Microsoft did not accept this account. For a personal Outlook.com or Hotmail "
+                "account, the Microsoft app must allow personal accounts: in Microsoft Entra, "
+                "open the app > Authentication > Supported account types and choose any "
+                "organization and personal Microsoft accounts (Settings > Email accounts shows "
+                "the steps). Or add it by IMAP instead."
             ),
         )
     if error:

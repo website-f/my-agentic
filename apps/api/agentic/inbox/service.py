@@ -14,6 +14,12 @@ Every message comes back in one shape (microsoft/hub.mail_row / mail_full), plus
 maps them to its own (Outlook folders, Gmail labels, IMAP special-use folders).
 
 Only the owner's own accounts are ever listed (each query is scoped to their user id).
+
+What the owner calls each account (its ``label``: "Work", "Personal") lives on the account row
+for Microsoft and IMAP, and for Gmail (no column) in the owner's ``User.prefs["mail"]["labels"]``;
+the account mail goes out from by default is ``User.prefs["mail"]["default"]`` (a key). The AI
+names accounts by email, label or provider word through ``resolve`` (one resolver for every
+tool).
 """
 
 import asyncio
@@ -40,7 +46,7 @@ from ..mailbox import imap, smtp
 from ..mailbox.models import ExternalMailAccount
 from ..microsoft import access, graph, hub
 from ..microsoft.errors import MicrosoftError
-from ..models import GoogleAccount, MicrosoftAccount
+from ..models import GoogleAccount, MicrosoftAccount, User
 
 FOLDERS = ("inbox", "sentitems", "drafts", "archive", "deleteditems", "junkemail")
 FOLDER_NAMES = {
@@ -71,18 +77,54 @@ class Account:
     email: str
     label: str
     status: str  # ok | error | needs_reconnect
-    primary: bool
+    primary: bool  # the account mail goes out from by default
     can_send: bool
     error: str | None = None
+    service: str = ""  # outlook | microsoft365 | gmail | yahoo | cpanel | other ...
 
     def dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @property
+    def provider_name(self) -> str:
+        if self.provider == "microsoft":
+            return "Outlook.com" if self.service == "outlook" else "Microsoft 365"
+        if self.provider == "google":
+            return "Gmail"
+        return f"IMAP ({self.service})" if self.service and self.service != "other" else "IMAP"
+
+    @property
+    def name(self) -> str:
+        """How to show it: "Work (fitri@x.com)" or just the address."""
+        return f"{self.label} ({self.email})" if self.label else self.email
+
+
+PERSONAL_MS = ("outlook.com", "hotmail.com", "live.com", "msn.com", "outlook.my", "hotmail.my")
+
+
+def _domain(email: str) -> str:
+    return (email or "").rsplit("@", 1)[-1].lower()
+
+
+async def mail_prefs(db: AsyncSession, user_id: str) -> dict[str, Any]:
+    """The owner's {"default": key, "labels": {key: label}} (User.prefs["mail"])."""
+    u = await db.get(User, user_id)
+    got = ((u.prefs or {}) if u is not None else {}).get("mail") or {}
+    return got if isinstance(got, dict) else {}
+
+
+async def _save_mail_prefs(db: AsyncSession, user_id: str, mail: dict[str, Any]) -> None:
+    u = await db.get(User, user_id)
+    if u is not None:
+        u.prefs = {**(u.prefs or {}), "mail": mail}  # a new dict: JSONB sees the change
 
 
 # ---------------------------------------------------------------- accounts
 
 
 async def accounts(db: AsyncSession, workspace_id: str, user_id: str) -> list[Account]:
+    prefs = await mail_prefs(db, user_id)
+    names: dict[str, str] = prefs.get("labels") or {}
     out: list[Account] = []
     for a in (
         await db.scalars(
@@ -100,11 +142,12 @@ async def accounts(db: AsyncSession, workspace_id: str, user_id: str) -> list[Ac
                 key=f"ms:{a.id}",
                 provider="microsoft",
                 email=a.email or "",
-                label=a.label or ("Microsoft" if a.is_primary else ""),
+                label=a.label or "",
                 status="ok" if ok else "needs_reconnect",
                 primary=bool(a.is_primary),
                 can_send=ok,
                 error=None if ok else (a.last_error if hasattr(a, "last_error") else None),
+                service="outlook" if _domain(a.email) in PERSONAL_MS else "microsoft365",
             )
         )
     for g in (
@@ -120,11 +163,12 @@ async def accounts(db: AsyncSession, workspace_id: str, user_id: str) -> list[Ac
                 key=f"g:{g.id}",
                 provider="google",
                 email=g.email,
-                label="Gmail",
+                label=str(names.get(f"g:{g.id}") or ""),
                 status="ok" if ok else "needs_reconnect",
                 primary=False,
                 can_send=ok and "gmail.compose" in (g.scopes or ""),
                 error=g.last_error,
+                service="gmail",
             )
         )
     for x in (
@@ -142,16 +186,166 @@ async def accounts(db: AsyncSession, workspace_id: str, user_id: str) -> list[Ac
                 key=f"x:{x.id}",
                 provider="imap",
                 email=x.email,
-                label=x.label or x.provider.title(),
+                label=x.label or "",
                 status="error" if x.status == "error" else "ok",
                 primary=False,
                 can_send=bool(x.smtp_host),
                 error=x.last_error,
+                service=x.provider or "other",
             )
         )
+    chosen = next((a for a in out if a.key == prefs.get("default")), None)
+    if chosen is not None:  # the owner's own choice wins over the main Microsoft account
+        for a in out:
+            a.primary = a is chosen
     if out and not any(a.primary for a in out):
-        out[0].primary = True
+        (next((a for a in out if a.can_send), out[0])).primary = True
     return out
+
+
+# ---------------------------------------------------------------- naming accounts
+
+PROVIDER_WORDS: dict[str, tuple[str, ...]] = {
+    "microsoft": (
+        "microsoft", "outlook", "office", "office365", "o365", "m365", "365", "exchange",
+    ),
+    "google": ("gmail", "google", "googlemail", "gmel"),
+    "imap": ("imap", "other"),
+}  # fmt: skip
+SERVICE_WORDS: dict[str, tuple[str, ...]] = {
+    "gmail": PROVIDER_WORDS["google"],
+    "outlook": ("outlook", "hotmail", "live", "msn", "microsoft"),
+    "yahoo": ("yahoo", "ymail"),
+    "cpanel": ("cpanel", "company", "hosting"),
+    "icloud": ("icloud", "apple"),
+    "zoho": ("zoho",),
+}
+FILLER = frozenset(
+    "my the a an of from in on to account accounts acct inbox inboxes mailbox email emails mail "
+    "e-mel emel akaun saya peti masuk dari guna use using with".split()
+)
+
+
+def _words(a: Account) -> set[str]:
+    """Words that name this account: its provider and service, and "personal"/"work"."""
+    if a.provider == "microsoft" and a.service == "outlook":  # personal: not "365" / "office"
+        w = {*SERVICE_WORDS["outlook"], "personal"}
+    else:
+        w = set(PROVIDER_WORDS.get(a.provider, ())) | set(SERVICE_WORDS.get(a.service, ()))
+    if a.provider == "microsoft" and a.service != "outlook":
+        w.add("work")
+    if a.service == "gmail" or _domain(a.email) == "gmail.com":
+        w |= set(PROVIDER_WORDS["google"])
+    return w
+
+
+def listing(accts: list[Account]) -> str:
+    return "; ".join(f"{a.name} [{a.provider_name}]" for a in accts)
+
+
+def resolve(accts: list[Account], raw: Any, *, sending: bool = False) -> Account:
+    """The account the owner (or the AI) named: its key, its exact address, its label, a
+    provider word ("gmail", "outlook", "work gmail"), or nothing (the default one). The order:
+    exact key or email > label > words > the only account of that provider. Ambiguous or
+    unknown: an InboxError that lists the accounts, so the AI can ask which one."""
+    if not accts:
+        raise InboxError(
+            Msg("No email account is connected yet. Connect one on the Inbox page."),
+            404,
+            "no_accounts",
+        )
+    want = re.sub(r"\s+", " ", str(raw or "").strip().strip("\"'<>").lower())
+    pool = [a for a in accts if a.can_send] if sending else accts
+
+    def default() -> Account:
+        return next((a for a in pool if a.primary), pool[0] if pool else accts[0])
+
+    if not want or want in ("default", "main", "primary", "utama"):
+        return default()
+
+    def best(found: list[Account]) -> Account:
+        # The same address twice (Gmail by Google sign-in AND by IMAP): the working one.
+        return sorted(found, key=lambda a: (a.status != "ok", not a.can_send))[0]
+
+    for a in accts:
+        if want == a.key.lower():
+            return a
+    exact = [a for a in accts if want == a.email.lower()]
+    if exact:
+        return best(exact)
+    named = [a for a in accts if a.label and want == a.label.lower()]
+    if len({a.email.lower() for a in named}) == 1:
+        return best(named)
+    if "@" in want:  # part of an address: "fitri@", "@xyz.com"
+        part = [a for a in accts if want in a.email.lower()]
+        if part and len({a.email.lower() for a in part}) == 1:
+            return best(part)
+    tokens = [t for t in re.split(r"[^a-z0-9@._+-]+", want) if t and t not in FILLER]
+    if not tokens:
+        return default()
+
+    def hits(a: Account) -> bool:
+        blob = f"{a.label} {a.email}".lower()
+        hay = set(re.split(r"[^a-z0-9]+", blob)) | _words(a)
+        return all(t in hay or (len(t) >= 4 and t in blob) for t in tokens)
+
+    found = [a for a in (named or accts) if hits(a)]
+    if len({a.email.lower() for a in found}) == 1:
+        return best(found)
+    if found:
+        raise InboxError(
+            Msg(
+                "More than one account matches {name}: {list}. Say which one (its address or "
+                "name).",
+                name=str(raw),
+                list=listing(found),
+            ),
+            409,
+            "ambiguous_account",
+        )
+    raise InboxError(
+        Msg(
+            "No connected account matches {name}. Connected: {list}.",
+            name=str(raw),
+            list=listing(accts),
+        ),
+        404,
+        "account_not_found",
+    )
+
+
+async def set_label(
+    db: AsyncSession, workspace_id: str, user_id: str, key: str, label: str
+) -> None:
+    """What the owner calls this account ("Work", "Personal"); empty clears it. The caller
+    commits."""
+    label = re.sub(r"\s+", " ", label or "").strip()[:40]
+    p = await pick(db, workspace_id, user_id, key)
+    if p.kind in ("ms", "x"):
+        p.row.label = label
+        return
+    mail = await mail_prefs(db, user_id)
+    names = {k: v for k, v in (mail.get("labels") or {}).items() if k != key}
+    if label:
+        names[key] = label
+    await _save_mail_prefs(db, user_id, {**mail, "labels": names})
+
+
+async def set_default(db: AsyncSession, workspace_id: str, user_id: str, key: str) -> None:
+    """The account new mail goes out from when no other is named. The caller commits."""
+    await pick(db, workspace_id, user_id, key)
+    mail = await mail_prefs(db, user_id)
+    await _save_mail_prefs(db, user_id, {**mail, "default": key})
+
+
+async def forget_account(db: AsyncSession, user_id: str, key: str) -> None:
+    """An account is removed: its label and default choice go too. The caller commits."""
+    mail = await mail_prefs(db, user_id)
+    if not mail:
+        return
+    names = {k: v for k, v in (mail.get("labels") or {}).items() if k != key}
+    rest = {k: v for k, v in mail.items() if not (k == "default" and v == key)}
+    await _save_mail_prefs(db, user_id, {**rest, "labels": names})
 
 
 @dataclass
@@ -477,7 +671,9 @@ async def list_messages(
     if folder not in FOLDERS:
         raise InboxError(Msg("That mail folder is not known."), 400, "bad_folder")
     if key == "all":
-        return await _all_inboxes(db, workspace_id, user_id, query=query, unread=unread)
+        return await all_accounts(
+            db, workspace_id, user_id, folder=folder, query=query, unread=unread
+        )
     p = await pick(db, workspace_id, user_id, key)
     top = max(1, min(top, 50))
     if p.kind == "ms":
@@ -525,23 +721,36 @@ async def list_messages(
     return {"items": items, "next": str(offset + top) if more else None}
 
 
-async def _all_inboxes(
-    db: AsyncSession, workspace_id: str, user_id: str, *, query: str, unread: bool
+async def all_accounts(
+    db: AsyncSession,
+    workspace_id: str,
+    user_id: str,
+    *,
+    folder: str = "inbox",
+    query: str = "",
+    unread: bool = False,
+    per: int = 15,
+    limit: int = 60,
 ) -> dict[str, Any]:
-    """Every account's newest inbox mail, merged newest first (one page, no paging)."""
-    accts = [a for a in await accounts(db, workspace_id, user_id) if a.status == "ok"]
+    """Every account's newest mail in one folder, merged newest first (one page, no paging).
+    An account that could not be read is listed in "problems" (with why), not an error."""
     items: list[dict[str, Any]] = []
     problems: list[dict[str, str]] = []
-    for a in accts:  # one at a time: they share the database session
-        try:
+    for a in await accounts(db, workspace_id, user_id):
+        if a.status == "needs_reconnect":
+            problems.append({"account": a.key, "error": "needs reconnecting"})
+            continue
+        try:  # one at a time: they share the database session
             got = await list_messages(
-                db, workspace_id, user_id, a.key, folder="inbox", query=query, unread=unread, top=15
+                db, workspace_id, user_id, a.key, folder=folder, query=query, unread=unread, top=per
             )
             items.extend(got["items"])
         except InboxError as e:
-            problems.append({"account": a.key, "error": str(e.message)})
+            msg = e.message
+            why = msg.render() if isinstance(msg, Msg) else str(msg)
+            problems.append({"account": a.key, "error": why})
     items.sort(key=lambda m: m.get("received_at") or "", reverse=True)
-    return {"items": items[:60], "next": None, "problems": problems}
+    return {"items": items[:limit], "next": None, "problems": problems}
 
 
 async def get_message(
@@ -692,12 +901,16 @@ class Outgoing:
     reply_all: bool = False
     forward_id: str = ""
     draft: bool = False  # keep it in Drafts instead of sending
+    # The account the replied-to / forwarded email is in, when it is not the sending one
+    # ("reply to this from my work Gmail"). Empty: the sending account itself.
+    origin: str = ""
 
 
 def _quote(original: dict[str, Any]) -> str:
     text = original.get("body_text") or _strip_html(original.get("body_html") or "")
     who = original.get("from") or {}
-    head = f"On {original.get('received_at') or ''}, {who.get('name') or who.get('address') or ''} wrote:"
+    name = who.get("name") or who.get("address") or ""
+    head = f"On {original.get('received_at') or ''}, {name} wrote:"
     return head + "\n" + "\n".join("> " + ln for ln in text.splitlines()[:200])
 
 
@@ -765,11 +978,25 @@ async def send(
     """Send (or keep as a draft) a new email, a reply or a forward from one account.
     Returns {"sent": bool, "draft_id": str | None}."""
     p = await pick(db, workspace_id, user_id, key)
+    src = out.origin or key
+    elsewhere = src != key
     original: dict[str, Any] | None = None
     if out.reply_to_id or out.forward_id:
         original = await get_message(
-            db, workspace_id, user_id, key, out.reply_to_id or out.forward_id
+            db, workspace_id, user_id, src, out.reply_to_id or out.forward_id
         )
+    if p.kind == "ms" and original is not None and elsewhere:
+        # Outlook replies only to its own mailbox's mail: from another account it is a new
+        # email with the reply's people, subject and the original quoted.
+        me = p.row.email or ""
+        if out.reply_to_id:
+            to, cc = _reply_people(original, me, out.reply_all)
+            out.to, out.cc = out.to or to, out.cc or cc
+            out.subject = out.subject or _subject("Re:", original.get("subject") or "")
+        else:
+            out.subject = out.subject or _subject("Fwd:", original.get("subject") or "")
+        out.body = f"{out.body}\n\n{_quote(original)}"
+        out.reply_to_id = out.forward_id = ""
     if p.kind == "ms":
         return await _ms_send(db, p.row, out)
     me = p.row.email
@@ -791,7 +1018,11 @@ async def send(
     )
     if p.kind == "g":
         raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
-        thread = str((original or {}).get("conversation_id") or "") if out.reply_to_id else ""
+        thread = (
+            str((original or {}).get("conversation_id") or "")
+            if out.reply_to_id and not elsewhere
+            else ""
+        )
         try:
             if out.draft:
                 d = await gmail.draft_raw(db, p.row, raw, thread)
@@ -901,6 +1132,7 @@ __all__ = [
     "InboxError",
     "Outgoing",
     "accounts",
+    "all_accounts",
     "as_text",
     "attachment",
     "first_account",
@@ -908,7 +1140,10 @@ __all__ = [
     "list_messages",
     "mark_read",
     "pick",
+    "resolve",
     "send",
+    "set_default",
+    "set_label",
     "trash",
 ]
 

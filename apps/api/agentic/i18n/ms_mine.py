@@ -47,6 +47,31 @@ MS_MINE: dict[str, str] = {
     "Read an email": "Baca e-mel",
     "Draft an email": "Draf e-mel",
     "Send an email": "Hantar e-mel",
+    # Several email accounts: naming them, the default sender, setup (wt/mail).
+    "Name an email account": "Namakan akaun e-mel",
+    "No email account is connected yet. Connect one on the Inbox page.": (
+        "Belum ada akaun e-mel disambungkan. Sambungkan satu di halaman Peti Masuk."
+    ),
+    "More than one account matches {name}: {list}. Say which one (its address or name).": (
+        "Lebih daripada satu akaun sepadan dengan {name}: {list}. Nyatakan yang mana (alamat "
+        "atau namanya)."
+    ),
+    "No connected account matches {name}. Connected: {list}.": (
+        "Tiada akaun disambungkan yang sepadan dengan {name}. Disambungkan: {list}."
+    ),
+    (
+        "Microsoft did not accept this account. For a personal Outlook.com or Hotmail "
+        "account, the Microsoft app must allow personal accounts: in Microsoft Entra, open the "
+        "app > Authentication > Supported account types and choose any organization and "
+        "personal Microsoft accounts (Settings > Email accounts shows the steps). Or add it by "
+        "IMAP instead."
+    ): (
+        "Microsoft tidak menerima akaun ini. Untuk akaun peribadi Outlook.com atau Hotmail, "
+        "aplikasi Microsoft mesti membenarkan akaun peribadi: dalam Microsoft Entra, buka "
+        "aplikasi > Authentication > Supported account types dan pilih mana-mana organisasi "
+        "dan akaun Microsoft peribadi (Tetapan > Akaun e-mel menunjukkan langkahnya). Atau "
+        "tambahkannya melalui IMAP."
+    ),
     "I could not attach {name} here. It is in your files in the app.": (
         "Saya tidak dapat melampirkan {name} di sini. Ia ada dalam fail anda di aplikasi."
     ),

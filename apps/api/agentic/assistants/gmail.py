@@ -56,8 +56,13 @@ class GmailError(Exception):
         self.status = status
 
 
-def redirect_uri() -> str:
-    return f"{settings.public_url.rstrip('/')}/api/integrations/google/callback"
+CALLBACK_PATH = "/api/integrations/google/callback"
+
+
+def redirect_uri(base: str | None = None) -> str:
+    """Where Google sends the person back. My Agentic: `base` is the public address the
+    request came in on (AGENTIC_PUBLIC_URL when set), like Microsoft's callback."""
+    return f"{(base or settings.public_url).rstrip('/')}{CALLBACK_PATH}"
 
 
 def _client() -> httpx.AsyncClient:
@@ -88,7 +93,9 @@ def _sid(session_id: str) -> str:
     return hashlib.sha256(f"gauth:{session_id}".encode()).hexdigest()
 
 
-async def auth_url(db: AsyncSession, workspace_id: str, user_id: str, session_id: str) -> str:
+async def auth_url(
+    db: AsyncSession, workspace_id: str, user_id: str, session_id: str, base: str | None = None
+) -> str:
     creds = await app_credentials(db, workspace_id)
     if creds is None:
         raise GmailError(Msg("Google sign-in is not set up yet (Channels > Gmail)."))
@@ -97,20 +104,28 @@ async def auth_url(db: AsyncSession, workspace_id: str, user_id: str, session_id
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
+    redirect = redirect_uri(base)
     await valkey().set(
         f"gauth:{state}",
         json.dumps(
-            {"ws": workspace_id, "user": user_id, "sid": _sid(session_id), "verifier": verifier}
+            {
+                "ws": workspace_id,
+                "user": user_id,
+                "sid": _sid(session_id),
+                "verifier": verifier,
+                "redirect": redirect,
+            }
         ),
         ex=STATE_TTL,
     )
     q = {
         "client_id": creds[0],
-        "redirect_uri": redirect_uri(),
+        "redirect_uri": redirect,
         "response_type": "code",
         "scope": " ".join(["openid", "email", *SCOPES]),
         "access_type": "offline",  # a refresh token, so the assistant works later too
-        "prompt": "consent",
+        # My Agentic: choose which Google account (a second or third Gmail), then consent.
+        "prompt": "select_account consent",
         "include_granted_scopes": "true",
         "state": state,
         "code_challenge": challenge,
@@ -152,7 +167,7 @@ async def finish(
                 "code": code,
                 "client_id": creds[0],
                 "client_secret": creds[1],
-                "redirect_uri": redirect_uri(),
+                "redirect_uri": st.get("redirect") or redirect_uri(),
                 "grant_type": "authorization_code",
                 "code_verifier": st["verifier"],
             },
