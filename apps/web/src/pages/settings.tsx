@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { RadioGroup } from "radix-ui";
 
 import { AccountEmailRow } from "@/components/account-email";
+import { ClaudeBridgeSettings } from "@/components/claude-bridge";
 import { InstallApp } from "@/components/install-app";
 import { LanguageSwitch } from "@/components/language-switch";
 import { SpeechStylePicker, VoiceSummary } from "@/components/speech-style";
@@ -94,6 +95,13 @@ export function SettingsPage() {
       <Section title={t("Security")}>
         <TwoFactorSettings />
       </Section>
+
+      {/* My Agentic: drive Claude Code on the laptop from the chat and WhatsApp, and its MCP link back. */}
+      {me.role === "owner" ? (
+        <Section title={t("Claude Code on my laptop")} description={t("Ask Claude Code on your laptop from the chat or WhatsApp, and let Claude Code message you back.")}>
+          <ClaudeBridgeSettings />
+        </Section>
+      ) : null}
 
       {/* P97: one place for the app language and how every agent speaks to you. */}
       <Section title={t("Language")} description={t("Saved to your profile, so it follows you to other devices and applies to every agent: your AI, team agents and assistants such as Chief of Staff.")}>

@@ -58,6 +58,15 @@ MS_MINE: dict[str, str] = {
     "Check if a text is AI-written": "Semak sama ada teks ditulis oleh AI",
     "Edit writing to sound natural": "Sunting tulisan supaya kedengaran semula jadi",
     "Analyse a social-media post": "Analisis hantaran media sosial",
+    "Check Claude Code on my laptop": "Semak Claude Code di laptop saya",
+    "Ask Claude Code on my laptop": "Tanya Claude Code di laptop saya",
+    "Get a Claude Code answer": "Dapatkan jawapan Claude Code",
+    "That token is not valid (or revoked).": "Token itu tidak sah (atau telah dibatalkan).",
+    "That token was not found.": "Token itu tidak dijumpai.",
+    "Only a job still waiting can be cancelled.": (
+        "Hanya kerja yang masih menunggu boleh dibatalkan."
+    ),
+    "That job was not found.": "Kerja itu tidak dijumpai.",
     "Social-media topic report": "Laporan topik media sosial",
     "Social report status": "Status laporan sosial",
     "Grey Pulse topics": "Topik Grey Pulse",
