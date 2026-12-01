@@ -154,6 +154,10 @@ _L = {
         "support": "support",
         "oppose": "oppose",
         "by": "By",
+        "likes": "reactions",
+        "comments": "comments",
+        "shares": "shares",
+        "views": "views",
     },
     "ms": {
         "one": "Ringkasnya",
@@ -170,8 +174,40 @@ _L = {
         "support": "sokong",
         "oppose": "tentang",
         "by": "Oleh",
+        "likes": "reaksi",
+        "comments": "komen",
+        "shares": "kongsi",
+        "views": "tontonan",
     },
 }
+
+
+_EMOJI = {
+    "like": "👍",
+    "love": "❤️",
+    "care": "🤗",
+    "haha": "😆",
+    "wow": "😮",
+    "sad": "😢",
+    "anger": "😡",
+    "angry": "😡",
+}
+
+
+def _num(v: Any) -> str:
+    try:
+        return f"{int(float(v)):,}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _share(v: Any) -> str:
+    """A share as Pulse gives it: {pct, n}, a number (percent) or a ready '40%'."""
+    if isinstance(v, dict):
+        v = v.get("pct")
+    if isinstance(v, (int, float)):
+        return f"{round(v)}%"
+    return str(v) if v not in (None, "") else "?"
 
 
 def _pct(part: Any, whole: Any) -> str:
@@ -189,18 +225,49 @@ def highlights(rep: dict[str, Any]) -> str:
     out: list[str] = []
     s = data.get("summary") if isinstance(data.get("summary"), dict) else None
     if s:
+        author = s.get("author")
+        if isinstance(author, dict):
+            author = author.get("name")
+        if author:
+            out.append(f"{lab['by']}: {author}")
+        if s.get("subject"):
+            per = s.get("period") or {}
+            span = f" ({per.get('from')} – {per.get('to')})" if per.get("from") else ""
+            out.append(f"*{s['subject']}*{span}")
         if s.get("headline"):
             out.append(f"*{lab['one']}:* {s['headline']}")
+        eng = s.get("engagement") or {}
+        if eng:
+            bits = [
+                f"{_num(eng.get(k))} {lab[k]}"
+                for k in ("likes", "comments", "shares", "views")
+                if eng.get(k)
+            ]
+            if bits:
+                out.append(" · ".join(bits))
         sent = s.get("sentiment") or {}
         if sent:
-            out.append(
-                f"*{lab['sent']}:* 👍 {sent.get('positive', '?')} · "
-                f"😐 {sent.get('neutral', '?')} · 👎 {sent.get('negative', '?')}"
+            base = sent.get("base")
+            what = (
+                f" ({lab['read'].format(n=base, total=eng.get('comments') or base)})"
+                if base and eng
+                else (f" (n={base})" if base else "")
             )
+            out.append(
+                f"*{lab['sent']}*{what}: 👍 {_share(sent.get('positive'))} {lab['pos']} · "
+                f"😐 {_share(sent.get('neutral'))} {lab['neu']} · 👎 "
+                f"{_share(sent.get('negative'))} {lab['neg']}"
+            )
+        react = {k: v for k, v in (s.get("reactions") or {}).items() if v}
+        if react:
+            top = sorted(react.items(), key=lambda kv: -float(kv[1] or 0))[:5]
+            out.append(" ".join(f"{_EMOJI.get(k, k)} {_num(v)}" for k, v in top))
         themes = [t for t in s.get("top_themes") or [] if isinstance(t, dict)][:4]
         if themes:
             out.append(f"*{lab['themes']}:*")
-            out += [f"{i}. {t.get('name')} ({t.get('share')})" for i, t in enumerate(themes, 1)]
+            out += [
+                f"{i}. {t.get('name')} ({_share(t.get('share'))})" for i, t in enumerate(themes, 1)
+            ]
         for k in (s.get("key_points") or [])[:4]:
             out.append(f"• {k}")
         if s.get("risk"):

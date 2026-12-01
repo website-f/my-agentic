@@ -256,3 +256,15 @@ def test_highlights_from_a_post_report_and_from_a_summary_block():
     hb = pulse_client.highlights(brief)
     assert "*Ringkasnya:* Sentimen bercampur" in hb and "1. Harga (25%)" in hb and "Laporan penuh dalam PDF." in hb
     assert pulse_client.highlights({"data": {}}) == ""
+
+
+def test_highlights_read_pulse_summary_v2_with_counts_reactions_and_engagement():
+    rep = {"lang": "en", "data": {"summary": {
+        "kind": "post", "author": "Malay Mail", "headline": "Mostly critical.",
+        "sentiment": {"base": 53, "positive": {"n": 2, "pct": 4}, "neutral": {"n": 11, "pct": 21}, "negative": {"n": 40, "pct": 75}},
+        "engagement": {"likes": 195, "comments": 87, "shares": 8, "views": 0}, "reactions": {"haha": 114, "like": 72, "anger": 4},
+        "top_themes": [{"name": "Seat allocation", "share": 32}], "key_points": ["6 comments ask questions."], "risk": "Low."}}}
+    hl = pulse_client.highlights(rep)
+    assert "By: Malay Mail" in hl and "195 reactions · 87 comments · 8 shares" in hl
+    assert "(53 of 87 comments read): 👍 4% positive" in hl and "👎 75% negative" in hl and "😆 114 👍 72 😡 4" in hl
+    assert "1. Seat allocation (32%)" in hl and "• 6 comments ask questions." in hl
