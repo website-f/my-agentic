@@ -1,5 +1,5 @@
 import {
-  ArrowCounterClockwiseIcon, ArchiveIcon, ChartLineUpIcon, CheckCircleIcon, ClockCounterClockwiseIcon, CoinsIcon, FileTextIcon, FlaskIcon,
+  ArrowCounterClockwiseIcon, ArchiveIcon, ChartLineUpIcon, CheckCircleIcon, ClockCounterClockwiseIcon, CoinsIcon, DownloadSimpleIcon, FileTextIcon, FlaskIcon,
   GitCommitIcon, ListChecksIcon, PencilSimpleIcon, PlusIcon, SparkleIcon, TrashIcon, TrendDownIcon, UsersThreeIcon,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -252,6 +252,7 @@ export function SkillSheet({ id, canWrite, onClose }: { id: string; canDecide?: 
       actions={s && !editing ? (
         <>
           {canWrite ? <Button size="sm" variant="outline" onClick={() => setEditing(true)}><PencilSimpleIcon size={14} /> {canDecide ? t("Edit") : t("Suggest a change")}</Button> : null}
+          {canDecide ? <Button size="sm" variant="ghost" title={t("A zip in the open Agent Skills layout (SKILL.md + references), for Claude Code or another My Agentic")} onClick={() => { window.location.href = `/api/skills/${encodeURIComponent(id)}/export.zip`; }}><DownloadSimpleIcon size={14} /> {t("Download")}</Button> : null}
           {canDecide ? (s.status === "active"
             ? <Button size="sm" variant="ghost" loading={setStatus.isPending} onClick={() => setStatus.mutate("retired")}><ArchiveIcon size={14} /> {t("Retire")}</Button>
             : <Button size="sm" variant="ghost" loading={setStatus.isPending} onClick={() => setStatus.mutate("active")}><ArrowCounterClockwiseIcon size={14} /> {t("Restore")}</Button>) : null}

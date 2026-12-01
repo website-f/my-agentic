@@ -629,7 +629,14 @@ async def _use_skill(ctx: ToolContext, args: dict[str, Any]) -> str:
     if not name:
         return "Error: give the skill name from your skills list."
     file = str(args.get("file") or "").strip() or None
-    return await skill_store.load(ctx.db, ctx.agent, name, ctx.task.id if ctx.task else None, file)
+    try:  # My Agentic: a long supporting file comes in parts, or just the sections asked for
+        part = int(args["part"]) if args.get("part") not in (None, "") else None
+    except (TypeError, ValueError):
+        part = None
+    find = str(args.get("find") or "").strip() or None
+    return await skill_store.load(
+        ctx.db, ctx.agent, name, ctx.task.id if ctx.task else None, file, part, find
+    )
 
 
 async def _propose_skill(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -884,6 +891,14 @@ TOOLS: dict[str, Tool] = {
                 "properties": {
                     "name": {"type": "string", "description": "Skill name, e.g. compare-quotes"},
                     "file": {"type": "string", "description": "Optional supporting file"},
+                    "part": {
+                        "type": "integer",
+                        "description": "A long file comes in parts: which part (default 1)",
+                    },
+                    "find": {
+                        "type": "string",
+                        "description": "Only the sections of the file about these words",
+                    },
                 },
                 "required": ["name"],
             },
@@ -1594,6 +1609,11 @@ TOOLS.update({t.name: t for t in TEAMS_TOOLS})
 from .inbox_tools import INBOX_TOOLS  # noqa: E402
 
 TOOLS.update({t.name: t for t in INBOX_TOOLS})
+
+# My Agentic: tender and sebut harga work in steps a small model can run (tender_tools.py).
+from .tender_tools import TENDER_TOOLS  # noqa: E402
+
+TOOLS.update({t.name: t for t in TENDER_TOOLS})
 
 # P41: the Recruiter drafts agent blueprints from its research.
 from .recruiter import DRAFT_BLUEPRINT  # noqa: E402

@@ -318,7 +318,7 @@ export function SkillsPage() {
       {search.skill ? <SkillSheet key={search.skill} id={search.skill} canWrite={canWrite} onClose={() => go({ skill: undefined })} /> : null}
       {search.proposal ? <ProposalSheet key={search.proposal} id={search.proposal} canWrite={canWrite} onClose={() => go({ proposal: undefined })} /> : null}
       {teaching ? <LearnSourceDialog key={teaching} open onOpenChange={(o) => !o && setTeaching(0)} /> : null}
-      {importing ? <ImportSkillDialog onClose={() => setImporting(false)} onDone={() => { setImporting(false); go({ tab: "proposals" }); }} /> : null}
+      {importing ? <ImportSkillDialog isOwner={me.role === "owner"} onClose={() => setImporting(false)} onDone={(kind) => { setImporting(false); go({ tab: kind === "skill" ? "library" : "proposals" }); }} /> : null}
       {creating ? <NewSkill key={creating} open canDecide={canPublishNew} onOpenChange={(o) => !o && setCreating(0)} /> : null}
     </Page>
   );

@@ -58,6 +58,7 @@ import { PRIMA_SOP_GUIDE } from "./prima-sop-guide";
 import { SINGLE_USER } from "./single-user";
 import { CLAUDE_BRIDGE } from "./claude-bridge";
 import { MAIL_ACCOUNTS } from "./mail-accounts";
+import { SKILLS_ZIP } from "./skills-zip";
 import { TABLES } from "./tables";
 import { TEAM } from "./team";
 import { ROLES_P98 } from "./roles-p98";
@@ -169,4 +170,5 @@ export const MS: Record<string, string> = {
   ...SINGLE_USER,
   ...CLAUDE_BRIDGE,
   ...MAIL_ACCOUNTS,
+  ...SKILLS_ZIP,
 };
