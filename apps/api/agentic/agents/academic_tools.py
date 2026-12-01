@@ -66,6 +66,28 @@ def _docx_name(base: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "-", f"{stem} (edited)")[:150] + ".docx"
 
 
+async def _whole_message(ctx: ToolContext, text: str) -> str:
+    """The model sometimes passes only the start of a long pasted text: when the person's own
+    last message holds the same text and more, edit all of it."""
+    from ..models import AgentMessage
+
+    if not ctx.session_id or len(text) < 40:
+        return text
+    last = await ctx.db.scalar(
+        select(AgentMessage.content)
+        .where(AgentMessage.session_id == ctx.session_id, AgentMessage.role == "user")
+        .order_by(AgentMessage.id.desc())
+        .limit(1)
+    )
+    body = re.sub(r"^\s*\[[^\]]*\]\s*", "", last or "")  # a member note in front
+    # where the given text starts in the message (any spacing), keeping its paragraph breaks
+    m = re.search(r"\s+".join(re.escape(w) for w in text.split()[:8]), body)
+    if m is None:
+        return text
+    whole = body[m.start() :].strip()
+    return whole if len(whole.split()) > len(text.split()) * 1.15 else text
+
+
 async def _humanize_writing(ctx: ToolContext, args: dict[str, Any]) -> str:
     from ..documents import render_docx
     from ..engine import gateway
@@ -75,7 +97,10 @@ async def _humanize_writing(ctx: ToolContext, args: dict[str, Any]) -> str:
         return err
     if len(text.split()) < 5:
         return "Error: give the text to edit."
+    if f is None:
+        text = await _whole_message(ctx, text)
     kind = str(args.get("kind") or "general").strip().lower()
+    depth = str(args.get("depth") or "standard").strip().lower()
     voice = str(args.get("voice_sample") or "")
     if args.get("voice_file_id"):
         sample, _, verr = await _text(ctx, {"file_id": args["voice_file_id"]})
@@ -90,6 +115,7 @@ async def _humanize_writing(ctx: ToolContext, args: dict[str, Any]) -> str:
             kind=kind,
             voice_sample=voice,
             instructions=str(args.get("instructions") or ""),
+            depth=depth,
         )
     except gateway.GatewayUnavailable as e:
         return f"Error: no AI model answered ({e}). Try again shortly."
@@ -155,7 +181,10 @@ ACADEMIC_TOOLS = (
         "kind: paper, thesis, abstract, rebuttal, proposal (academic, follows the full skill) or "
         "general (emails, letters, posts, reports). Give text or file_id; a file comes back as a "
         "Word copy. voice_sample / voice_file_id: the author's own earlier writing to match. "
-        "It is an editing aid; it does not target AI-detector scores.",
+        "depth: standard (default: every paragraph revised for flow and voice), deep (sentences "
+        "merged, split and reordered; use when they say the result is not humanized enough or "
+        "ask for a stronger rewrite), light (minimal edits). Pass the WHOLE text they sent, every "
+        "paragraph. It is an editing aid; it does not target AI-detector scores.",
         {
             "type": "object",
             "properties": {
@@ -165,6 +194,7 @@ ACADEMIC_TOOLS = (
                     "type": "string",
                     "description": "paper | thesis | abstract | rebuttal | proposal | general",
                 },
+                "depth": {"type": "string", "description": "standard | deep | light"},
                 "voice_sample": {"type": "string", "description": "The author's own writing"},
                 "voice_file_id": {"type": "string", "description": "Or a file of their writing"},
                 "instructions": {"type": "string", "description": "Anything else to follow"},

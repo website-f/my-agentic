@@ -294,3 +294,86 @@ def test_the_classifier_is_skipped_quietly_when_the_model_is_not_installed(monke
     monkeypatch.setattr(detect.settings, "aidetect_dir", str(tmp_path))
     assert detect.classify(AI_TEXT) is None
     monkeypatch.setattr(detect, "_model", None)  # the next test may have the model
+
+
+THESIS = (
+    "2.8 Hypothesis Development\n\n"
+    "Hypothesis development explains the expected relationships between the independent variables and the dependent variable in this study, based on the research framework and the literature.\n\n"
+    "Therefore, the following hypothesis is proposed:\n\n"
+    "H1: Awareness has a significant positive relationship with willingness to pay.\n\n"
+    "Green perceived value refers to the overall evaluation of the benefits received from friendly products compared to the costs consumers have to pay for them.\n\n"
+    "Therefore, the following hypothesis is proposed:\n\n"
+    "H2: Value has a significant positive relationship with willingness to pay."
+)
+
+
+async def test_a_thesis_sent_as_general_gets_the_skill_and_every_paragraph_is_really_revised(monkeypatch):
+    calls = []
+
+    async def chat_first(db, ws, groups, messages, **kw):
+        calls.append(messages)
+        user = messages[1]["content"]
+        if len(calls) == 1:  # a timid first pass: one paragraph untouched, the lead-ins repeated, an em-dash, H1 "improved"
+            return _reply(
+                "===TEXT===\n2.8 Hypothesis Development\n\n"
+                "Hypothesis development explains the expected relationships between the independent variables and the dependent variable in this study, based on the research framework and the literature.\n\n"
+                "Therefore, the following hypothesis is proposed:\n\n"
+                "H1: Awareness strongly shapes willingness to pay.\n\n"
+                "Green perceived value is how consumers weigh what they gain from eco products—the benefits—against what they pay.\n\n"
+                "Therefore, the following hypothesis is proposed:\n\n"
+                "H2: Value has a significant positive relationship with willingness to pay.\n===CHANGES===\n- light edits"
+            )
+        assert "barely changed" in user and "worded differently" in user
+        return _reply(
+            "===TEXT===\nThis study sets out how each independent variable is expected to relate to the dependent variable, drawing on the framework and prior work.\n\n"
+            "On this basis, the first hypothesis reads:\n\n"
+            "Green perceived value captures how consumers weigh what they gain against what they pay.\n\n"
+            "The second hypothesis follows:\n===CHANGES===\n- revised"
+        )
+
+    monkeypatch.setattr(gateway, "chat_first", chat_first)
+    out, log = await humanize.humanize(object(), "ws", THESIS, kind="general")
+    assert "Layer 1" in calls[0][0]["content"] and "STANDARD" in calls[0][0]["content"]  # academic skill, standard depth
+    paras = out.split("\n\n")
+    assert paras[0] == "2.8 Hypothesis Development"
+    assert paras[3] == "H1: Awareness has a significant positive relationship with willingness to pay."  # restored
+    assert paras[1].startswith("This study sets out") and paras[2] == "On this basis, the first hypothesis reads:"
+    assert paras[5] == "The second hypothesis follows:" and "—" not in out
+    assert "Revised 4 of 4 paragraphs" in log and len(calls) == 2
+
+
+def test_no_dashes_protected_lines_and_academic_detection():
+    assert humanize.no_dashes("variables—A, B and C—are posited.") == "variables (A, B and C) are posited."
+    assert humanize.no_dashes("It works—mostly.") == "It works, mostly."
+    assert humanize.protected("2.8.1 Social Influence and Willingness to Pay")
+    assert humanize.protected("H2a: Value has a positive effect on intention.")
+    assert not humanize.protected("Therefore, the following hypothesis is proposed:")
+    assert humanize.looks_academic(THESIS) and not humanize.looks_academic("Dear Ali, see you at lunch tomorrow, thanks!")
+
+
+async def test_the_tool_edits_the_whole_message_when_the_model_passes_only_its_start(client, llm, temporal, monkeypatch):
+    from datetime import UTC, datetime
+
+    from agentic.models import AgentMessage, ChatSession, User
+
+    o = await office(client)
+    a = await new_agent(client, o, "Chief", "Management")
+    seen = []
+
+    async def chat_first(db, ws, groups, messages, **kw):
+        seen.append(messages[1]["content"])
+        return _reply("===TEXT===\nedited\n===CHANGES===\n- ok")
+
+    monkeypatch.setattr(gateway, "chat_first", chat_first)
+    async with SessionLocal() as db:
+        ws = await db.scalar(select(Workspace))
+        user = await db.scalar(select(User))
+        s = ChatSession(workspace_id=ws.id, agent_id=a["id"], user_id=user.id, title="WhatsApp chat 6011@c.us | 6011")
+        db.add(s)
+        await db.flush()
+        db.add(AgentMessage(workspace_id=ws.id, agent_id=a["id"], session_id=s.id, role="user", created_at=datetime.now(UTC),
+                            content="[Ali is asking, not me.]\nHumanize this please\n\nFirst paragraph of my essay about green packaging and consumers.\n\nSecond paragraph that the model forgot to pass on to the tool at all."))
+        await db.commit()
+        ctx = ToolContext(db=db, agent=await db.get(Agent, a["id"]), workspace=ws, task=None, session_id=s.id)
+        await TOOLS["humanize_writing"].handler(ctx, {"text": "First paragraph of my essay about green packaging and consumers."})
+        assert "Second paragraph that the model forgot" in seen[0] and "Humanize this please" not in seen[0]
