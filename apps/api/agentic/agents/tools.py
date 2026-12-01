@@ -1549,6 +1549,11 @@ from .pulse_tools import PULSE_TOOLS  # noqa: E402
 
 TOOLS.update({t.name: t for t in PULSE_TOOLS})
 
+# My Agentic: Claude Code on the owner's laptop (claude_bridge/), the owner's alone.
+from .claude_bridge_tools import CLAUDE_BRIDGE_TOOLS  # noqa: E402
+
+TOOLS.update({t.name: t for t in CLAUDE_BRIDGE_TOOLS})
+
 # P24: what documents the agent's company has (folders, kinds, files; held-back ones counted).
 from .company_tools import COMPANY_TOOLS  # noqa: E402
 

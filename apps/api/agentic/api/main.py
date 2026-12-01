@@ -500,3 +500,8 @@ app.include_router(inbox_router.router)
 from .routers import wa_chats as wa_chats_router  # noqa: E402
 
 app.include_router(wa_chats_router.router)
+
+# My Agentic: Claude Code on the owner's laptop (the bridge) and /api/mcp for Claude Code.
+from .routers import claude_bridge as claude_bridge_router  # noqa: E402
+
+app.include_router(claude_bridge_router.router)

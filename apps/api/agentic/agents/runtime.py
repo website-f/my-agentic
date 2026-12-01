@@ -442,11 +442,13 @@ def private_tools() -> frozenset[str]:
     """The owner's own things: mail, the inbox, Teams, their computer, calendar, saved logins
     and the office overview their private assistant sees."""
     from ..assistants.names import ASSISTANT_ONLY
+    from .claude_bridge_tools import NAMES as CLAUDE_CODE_TOOLS  # My Agentic: the laptop
     from .inbox_tools import INBOX_TOOLS
 
     return frozenset(
         {*MAIL_TOOLS, *TEAMS_TOOLS, *PC_TOOLS, *ASSISTANT_ONLY, *(t.name for t in INBOX_TOOLS)}
         | {"browser_login", "save_format", "work_in_background", "social_topic_report"}
+        | set(CLAUDE_CODE_TOOLS)
     )
 
 
