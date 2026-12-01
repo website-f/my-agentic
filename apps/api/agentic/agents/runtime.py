@@ -2204,6 +2204,19 @@ SOCIAL_NOTE = (
     "and its comments and sends a PDF here), then tell the person the estimated time. Do not "
     "use web_fetch or the browser for it.]"
 )
+# ...and a request for public opinion / sentiment on a topic goes to its topic report.
+TOPIC_ASK = re.compile(
+    r"\b(sentiment|sentimen|public opinion|pandangan (awam|umum|netizen)|what (are )?people "
+    r"(say|saying|think)|apa (orang|netizen|rakyat) (cakap|kata|fikir)|laporan (topik|sentimen|"
+    r"media sosial)|topic report|social[- ]media report|grey pulse|pulse report)\b",
+    re.I,
+)
+TOPIC_NOTE = (
+    "[This message asks for public opinion or sentiment on a topic. Unless it is about one post "
+    "link, call social_topic_report with the topic (Grey Pulse; it gives an existing report at "
+    "once, or tells you how long a new one takes), then tell the person the estimated time or "
+    "send the report. Do not answer from general knowledge or a web search instead.]"
+)
 
 
 async def _backup_reply(
@@ -2459,6 +2472,8 @@ async def _chat_turn(
         block = f"{block}\n\n{WHATSAPP_FILES_NOTE}" if block else WHATSAPP_FILES_NOTE
     if pulse_client.configured() and pulse_client.social_links(text):
         block = f"{block}\n\n{SOCIAL_NOTE}" if block else SOCIAL_NOTE
+    elif pulse_client.configured() and TOPIC_ASK.search(text or ""):
+        block = f"{block}\n\n{TOPIC_NOTE}" if block else TOPIC_NOTE
     ctx = ToolContext(
         db=db, agent=agent, workspace=ws, task=None, person=session.user_id, session_id=session.id
     )
