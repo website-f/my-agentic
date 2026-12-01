@@ -67,4 +67,13 @@ MS_MINE: dict[str, str] = {
     "Type the number with its country code.": "Taip nombor dengan kod negaranya.",
     "That number has access already.": "Nombor itu sudah ada akses.",
     "That person has no access here.": "Orang itu tiada akses di sini.",
+    # Tender tools and skill zips
+    "Analyse a tender document": "Analisis dokumen tender",
+    "Tender costing sheet": "Kertas kos tender",
+    "Find tender suppliers": "Cari pembekal tender",
+    "Draft supplier RFQs": "Draf RFQ kepada pembekal",
+    "Tender desk": "Meja tender",
+    "Check a file is anonymous": "Semak fail tanpa nama",
+    "Only the owner can bring in a skill zip.": "Hanya pemilik boleh membawa masuk zip kemahiran.",
+    "That file could not be read.": "Fail itu tidak dapat dibaca.",
 }

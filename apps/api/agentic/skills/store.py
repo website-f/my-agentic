@@ -7,6 +7,7 @@
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -522,9 +523,16 @@ async def find(db: AsyncSession, workspace_id: str, name: str) -> Skill | None:
 
 
 async def load(
-    db: AsyncSession, agent: Agent, name: str, task_id: str | None, file: str | None = None
+    db: AsyncSession,
+    agent: Agent,
+    name: str,
+    task_id: str | None,
+    file: str | None = None,
+    part: int | None = None,
+    find: str | None = None,
 ) -> str:
-    """The use_skill tool: level 2 (body) or level 3 (a supporting file)."""
+    """The use_skill tool: level 2 (body) or level 3 (a supporting file). My Agentic: a long
+    file comes a part at a time (part=2...), or just its sections about `find`."""
     skill = next((s for s in await visible(db, agent) if s.name == fmt.slug(name)), None)
     if skill is None:
         return f"Error: there is no skill called {name!r} for you. Check the skills list."
@@ -536,7 +544,9 @@ async def load(
             )
         )
         if page is not None:
-            return page.body
+            return file_part(
+                skill.name, path.removeprefix(f"skills/{skill.name}/"), page.body, part, find
+            )
         listed = await files_of(db, agent.workspace_id, skill.name)
         have = ", ".join(f for f, _ in listed[:FILES_LISTED]) or "none"
         return f"Error: {skill.name} has no file {file!r}. Its files: {have}."
@@ -579,6 +589,50 @@ async def load(
 # P102: a skill brought in from a folder (skills/folder_import.py) has supporting files: the
 # brain pages skills/<name>/<file> beside its SKILL.md.
 FILES_LISTED = 60
+# My Agentic: a supporting file longer than this comes in parts (a small model's context is
+# short, and a reference of 80,000 characters would fill it).
+PART_CHARS = 12_000
+
+
+def file_part(name: str, file: str, body: str, part: int | None, find: str | None) -> str:
+    """A supporting file as use_skill gives it: whole when short; else one part with the
+    contents of every part, or only the sections that mention `find`."""
+    words = [w for w in re.findall(r"\w{3,}", (find or "").lower())][:8]
+    if len(body) <= PART_CHARS and not words:
+        return body
+    call = f"use_skill(name='{name}', file='{file}'"
+    if words:
+        blocks = fmt.sections(body)
+        scored = [(sum(b.lower().count(w) for w in words), i) for i, b in enumerate(blocks)]
+        picked: list[int] = []
+        size = 0
+        for score, i in sorted(scored, key=lambda s: (-s[0], s[1])):
+            if score <= 0 or size + len(blocks[i]) > PART_CHARS:
+                continue
+            picked.append(i)
+            size += len(blocks[i])
+        if picked:
+            text = "".join(blocks[i] for i in sorted(picked))
+            return (
+                f"{file}: the sections about {find!r} ({len(picked)} of {len(blocks)}). The "
+                f"whole file: {call}, part=1).\n\n{text}"
+            )
+        if len(body) <= PART_CHARS:
+            return body
+    parts = fmt.pack(body, PART_CHARS)
+    n = len(parts)
+    k = max(1, min(int(part or 1), n))
+    toc = []
+    for i, p in enumerate(parts, 1):
+        heads = [h for h in (fmt.heading_of(b) for b in fmt.sections(p)) if h][:5]
+        toc.append(f"- part {i}: " + ("; ".join(heads) or "(text)"))
+    nxt = f"Next: {call}, part={k + 1}). " if k < n else ""
+    return (
+        f"{file}: part {k} of {n} ({len(body):,} characters in all). Parts:\n"
+        + "\n".join(toc)
+        + f"\n{nxt}Or {call}, find='a few words') for just the sections you need.\n\n"
+        + parts[k - 1]
+    )
 
 
 def file_path(name: str, file: str) -> str:

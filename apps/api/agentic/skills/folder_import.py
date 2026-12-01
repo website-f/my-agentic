@@ -28,6 +28,16 @@ an outside skill brought in from the Skills page still waits for review (importe
 safety scan still runs on the instructions (a "block" finding stops the import) and on every
 file (an injection stops it; a possible personal number or password word is reported).
 
+My Agentic additions:
+- instructions longer than a skill may be keep their first sections; the rest becomes the
+  supporting file instructions-continued.md that they point to (cut at headings);
+- a skill the app has its own tools for (tender-fulfillment: agents/tender_tools.py) gets a
+  "Tools for this skill" section with the steps, so a small model knows what to call;
+- private data stays out unless --private: references/bidder-profile.md, suppliers.md and
+  lessons-learned.md, section 8 of corpus-notes.md (contacts), tenders/ (refused without it)
+  and tools/build_company_profiles.py (never). A later run without --private removes the
+  private files it brought in before.
+
 Running it again updates in place: unchanged text is no new version, changed files are
 rewritten, files gone from the folder are removed. A skill a person changed in the office
 since the last import (or one of the same name made in the office) is not overwritten
@@ -39,6 +49,7 @@ and ePerolehan work is given both (agents/skill_grant.match).
 import argparse
 import ast
 import asyncio
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -53,6 +64,12 @@ from . import format as fmt
 ACTOR = "system:skill-import"
 IMPORTS = "skill_imports"  # workspace settings: {name: {"hash", "files", "source", "at"}}
 REFERENCES = "references"
+# My Agentic: company and supplier data a skill folder may hold. They come in only with
+# --private (the owner's own database); the skill's method comes in without them.
+PRIVATE_FILES = frozenset({"bidder-profile.md", "suppliers.md", "lessons-learned.md"})
+PRIVATE_SECTIONS = {"corpus-notes.md": re.compile(r"^8[.\s]")}  # "## 8. Hardware ... contacts"
+PRIVATE_DIRS = frozenset({"tenders"})
+EXCLUDE_SCRIPTS = frozenset({"build_company_profiles.py"})
 TOOLS_DIR = "tools"
 TOOLS_PAGE = "tools.md"
 SKIP_DIRS = frozenset({"build", "check", "rev", "node_modules", "__pycache__", "edge-profile"})
@@ -124,6 +141,58 @@ def office_notes(name: str, link: str | None, *, files: bool, tools: bool) -> st
     return "\n".join(lines) + "\n"
 
 
+# My Agentic: sections the import adds (and a skill export takes out again, skills/bundle.py).
+OFFICE_HEADING = "In this office"
+GUIDE_HEADING = "Tools for this skill"
+REST_HEADING = "The rest of this skill"
+CONTINUED = "instructions-continued.md"
+CONTINUED_HEAD = (
+    "# {name}: the rest of its instructions\n\n"
+    "This continues the skill's own instructions; use_skill(name='{name}') gives the first "
+    "part.\n\n"
+)
+
+
+def tool_guide(name: str) -> str:
+    """Step-by-step use of the app's own tools for a known skill (e.g. the tender tools for
+    tender-fulfillment), put in front of its instructions so a small model knows what to call."""
+    from ..agents import tools  # first: it loads every tool module (tender_tools too)
+    from ..agents.tender_tools import SKILL_GUIDES
+
+    assert tools.TOOLS
+    guide = SKILL_GUIDES.get(name, "").strip()
+    return f"## {GUIDE_HEADING}\n{guide}\n" if guide else ""
+
+
+def fit(name: str, head: str, own: str) -> tuple[str, str | None]:
+    """(instructions, the text for CONTINUED or None). Instructions too long for a skill keep
+    their first sections up to the limit; the rest becomes a supporting file the
+    instructions point to (cut at headings, so no step is split)."""
+    body = f"{head}\n{own.strip()}\n"
+    if len(body) <= fmt.MAX_BODY:
+        return body, None
+    blocks = fmt.sections(own.strip() + "\n")
+    pointer = (
+        f'\n## {REST_HEADING}\nThe next sections (from "{{first}}") are in '
+        f"use_skill(name='{name}', file='{CONTINUED}'). Load it when you reach them.\n"
+    )
+    room = fmt.MAX_BODY - len(head) - len(pointer) - 200
+    kept: list[str] = []
+    for b in blocks:
+        if sum(map(len, kept)) + len(b) > room:
+            break
+        kept.append(b)
+    rest = blocks[len(kept) :]
+    parent = ""
+    if rest and rest[0].startswith("### "):
+        tops = [b for b in kept if b.startswith("## ")]
+        if tops:
+            parent = f"## {fmt.heading_of(tops[-1])} (continued)\n\n"
+    first = fmt.heading_of(rest[0]) or "the next step"
+    body = f"{head}\n{''.join(kept).strip()}\n" + pointer.replace("{first}", first[:80])
+    return body, CONTINUED_HEAD.format(name=name) + parent + "".join(rest)
+
+
 def _script_line(path: Path) -> str:
     """What a script says it does: the first line of its docstring (parsed, never run)."""
     if path.suffix != ".py":
@@ -168,7 +237,27 @@ def _check_file(text: str) -> tuple[list[str], str | None]:
     return warnings, None
 
 
-def read_folder(src: Path, link: str | None = None, include: tuple[str, ...] = ()) -> Plan:
+def private_text(rel: str, text: str) -> str | None:
+    """A reference file without its private parts (None: the whole file is private)."""
+    base = rel.rsplit("/", 1)[-1].lower()
+    if base in PRIVATE_FILES:
+        return None
+    cut = PRIVATE_SECTIONS.get(base)
+    if not cut:
+        return text
+    keep: list[str] = []
+    dropping = False
+    for block in fmt.sections(text):
+        if block.startswith(("# ", "## ")):
+            dropping = bool(cut.match(fmt.heading_of(block)))
+        if not dropping:
+            keep.append(block)
+    return "".join(keep)
+
+
+def read_folder(
+    src: Path, link: str | None = None, include: tuple[str, ...] = (), private: bool = False
+) -> Plan:
     """What would come in from this folder. Raises FolderImportError for a folder that is not a
     skill or instructions that do not fit; nothing is written."""
     from .scan import scan
@@ -183,6 +272,10 @@ def read_folder(src: Path, link: str | None = None, include: tuple[str, ...] = (
     if not name or not description:
         raise FolderImportError("SKILL.md needs frontmatter with a name and a description.")
     allowed = {REFERENCES, *(d.strip("/\\") for d in include)}
+    if not private and allowed & PRIVATE_DIRS:
+        raise FolderImportError(
+            "tenders/ holds per-tender data (costs, quotes): bring it in only with --private."
+        )
     files: list[File] = []
     skipped: list[tuple[str, str]] = []
     scripts: list[tuple[str, int, str]] = []
@@ -197,6 +290,9 @@ def read_folder(src: Path, link: str | None = None, include: tuple[str, ...] = (
             skipped.append((rel, "build, backup or hidden folder"))
             continue
         if parts[0] == TOOLS_DIR and len(parts) > 1:
+            if parts[-1] in EXCLUDE_SCRIPTS:
+                skipped.append((rel, "script with private paths: left out"))
+                continue
             if path.suffix.lower() in SCRIPT_SUFFIXES:
                 scripts.append((rel, path.stat().st_size, _script_line(path)))
             skipped.append((rel, "script: listed in tools.md, not brought in"))
@@ -208,6 +304,12 @@ def read_folder(src: Path, link: str | None = None, include: tuple[str, ...] = (
             skipped.append((rel, "not markdown"))
             continue
         text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        if not private:
+            kept = private_text(rel, text)
+            if kept is None:
+                skipped.append((rel, "private (company or supplier data): only with --private"))
+                continue
+            text = kept
         if len(text) > MAX_PAGE_CHARS:
             skipped.append((rel, f"over {MAX_PAGE_CHARS:,} characters"))
             continue
@@ -222,8 +324,14 @@ def read_folder(src: Path, link: str | None = None, include: tuple[str, ...] = (
         files.append(File(rel, text, warnings))
     if scripts:
         files.append(File(TOOLS_PAGE, _tools_page(name, scripts)))
-    notes = office_notes(name, link, files=bool(files), tools=bool(scripts))
-    body = f"{notes}\n{own.strip()}\n"
+    guide = tool_guide(name)
+    longer = len(guide) + len(own) + 1_000 > fmt.MAX_BODY
+    notes = office_notes(name, link, files=bool(files) or longer, tools=bool(scripts))
+    head = f"{notes}\n{guide}" if guide else notes
+    body, rest = fit(name, head, own)
+    if rest is not None:  # My Agentic: what does not fit is a supporting file, not refused
+        files.append(File(CONTINUED, rest))
+        files.sort(key=lambda f: f.path)
     if "when to use" not in own.lower():
         with_when = f"## When to use\n{description}\n\n{body}"
         if len(with_when) <= fmt.MAX_BODY:
@@ -455,6 +563,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--include", action="append", default=[], help="another folder to bring in")
     p.add_argument("--dry-run", action="store_true", help="say what would happen, write nothing")
     p.add_argument("--force", action="store_true", help="replace a skill changed in the office")
+    p.add_argument(
+        "--private",
+        action="store_true",
+        help="also bring in company and supplier data (bidder profile, suppliers, lessons)",
+    )
     return p
 
 
@@ -473,7 +586,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     src = Path(args.src)
     try:
-        plan = read_folder(src, args.link, tuple(args.include))
+        plan = read_folder(src, args.link, tuple(args.include), args.private)
     except (FolderImportError, fmt.SkillFormatError) as e:
         print(f"Not imported: {e}", file=sys.stderr)
         return 1

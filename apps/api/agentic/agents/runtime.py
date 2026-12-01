@@ -414,6 +414,9 @@ SLOW_TOOLS = {
     "humanize_writing": 300,  # a long paper is edited part by part
     "web_fetch": 90,
     "web_search": 90,
+    "tender_analyze": 420,  # My Agentic: a whole tender document, part by part
+    "tender_suppliers": 240,  # web research + the shortlist
+    "tender_rfq_drafts": 120,  # one mailbox draft per supplier
 }
 
 
@@ -447,6 +450,7 @@ def private_tools() -> frozenset[str]:
     return frozenset(
         {*MAIL_TOOLS, *TEAMS_TOOLS, *PC_TOOLS, *ASSISTANT_ONLY, *(t.name for t in INBOX_TOOLS)}
         | {"browser_login", "save_format", "work_in_background", "social_topic_report"}
+        | {"tender_rfq_drafts", "tender_desk"}  # the owner's mailbox and background jobs
     )
 
 

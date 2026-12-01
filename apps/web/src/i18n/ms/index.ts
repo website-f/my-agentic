@@ -56,6 +56,7 @@ import { LESSONS } from "./lessons";
 import { STAFF_PHONE } from "./staff-phone";
 import { PRIMA_SOP_GUIDE } from "./prima-sop-guide";
 import { SINGLE_USER } from "./single-user";
+import { SKILLS_ZIP } from "./skills-zip";
 import { TABLES } from "./tables";
 import { TEAM } from "./team";
 import { ROLES_P98 } from "./roles-p98";
@@ -165,4 +166,5 @@ export const MS: Record<string, string> = {
   ...STAFF_PHONE,
   ...PRIMA_SOP_GUIDE,
   ...SINGLE_USER,
+  ...SKILLS_ZIP,
 };

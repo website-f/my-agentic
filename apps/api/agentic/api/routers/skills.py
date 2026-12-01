@@ -540,6 +540,69 @@ async def import_skill(
     return {"skill": None, "proposal": (await _proposal_out(db, sp, principal)).model_dump()}
 
 
+@router.get("/skills/{skill_id}/export.zip")
+async def export_skill_zip(
+    skill_id: str,
+    private: bool = False,
+    principal: Principal = Depends(require("agents.manage")),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """My Agentic: the skill as a zip in the open Agent Skills layout (SKILL.md +
+    references/), to install in Claude Code or another My Agentic. Company and supplier data
+    stays out unless private=true."""
+    from ...skills import bundle
+
+    s = await _skill(db, principal, skill_id)
+    data = await bundle.export_zip(db, principal.workspace_id, s, private=private)
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{s.name}.zip"'},
+    )
+
+
+class ZipIn(BaseModel):
+    filename: str = Field(default="skill.zip", max_length=200)
+    data: str = Field(min_length=20, max_length=7_000_000)  # the zip, base64
+    force: bool = False
+    private: bool = False
+
+
+@router.post("/skills/import-zip", status_code=status.HTTP_201_CREATED)
+async def import_skill_zip(
+    body: ZipIn,
+    principal: Principal = Depends(require("agents.manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """My Agentic: a skill zip (SKILL.md + references/) brought in like a skill folder:
+    safety-scanned, published as an official skill, versioned. Owner only."""
+    import base64
+    import binascii
+
+    from ...skills import bundle, folder_import
+
+    if principal.role != "owner":
+        raise api_error(
+            status.HTTP_403_FORBIDDEN, "forbidden", "Only the owner can bring in a skill zip."
+        )
+    try:
+        raw = base64.b64decode(body.data.split(",", 1)[-1], validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_skill", "That file could not be read."
+        ) from e
+    ws = await _ws(db, principal)
+    try:
+        out = await bundle.import_zip(
+            db, ws, raw, body.filename, force=body.force, private=body.private
+        )
+    except (bundle.BundleError, folder_import.FolderImportError, fmt.SkillFormatError) as e:
+        raise _bad(e) from e
+    s = await store.find(db, ws.id, out["skill"])
+    assert s is not None
+    return {"result": out, "skill": (await _detail(db, s, principal)).model_dump()}
+
+
 @router.patch("/skills/{skill_id}")
 async def update_skill(
     skill_id: str,
