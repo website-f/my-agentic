@@ -1,5 +1,6 @@
-/** Add an email account: Microsoft 365 or Gmail by signing in, or any other account by IMAP
- * (with an app password for Gmail and Yahoo). */
+/** Add an email account (as many as you like): Microsoft 365, a personal Outlook.com or Gmail by
+ * signing in, or any other account by IMAP (with an app password for Gmail and Yahoo). When
+ * Google or Microsoft sign-in is not set up yet, the dialog shows how (./setup.tsx). */
 import { ArrowLeftIcon, EnvelopeSimpleIcon, GoogleLogoIcon, MicrosoftOutlookLogoIcon } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -22,6 +23,8 @@ import {
   type InboxAccounts,
 } from "@/lib/inbox";
 
+import { EmailSetupPanel } from "./setup";
+
 const PROVIDERS: { value: ImapProvider; label: string }[] = [
   { value: "gmail", label: "Gmail" },
   { value: "yahoo", label: "Yahoo Mail" },
@@ -30,41 +33,56 @@ const PROVIDERS: { value: ImapProvider; label: string }[] = [
   { value: "other", label: "Other" },
 ];
 
-export function AddAccountDialog({ open, onOpenChange, connect }: { open: boolean; onOpenChange: (o: boolean) => void; connect: InboxAccounts["connect"] | undefined }) {
+export function AddAccountDialog({ open, onOpenChange, connect, another }: { open: boolean; onOpenChange: (o: boolean) => void; connect: InboxAccounts["connect"] | undefined; another?: boolean }) {
   const t = useT();
+  const qc = useQueryClient();
   const [imap, setImap] = useState(false);
+  const [setup, setSetup] = useState<"google" | "microsoft" | null>(null);
   const go = useMutation({
-    mutationFn: (which: "microsoft" | "google") => (which === "microsoft" ? connectMicrosoft() : connectGoogle()),
+    mutationFn: (which: "microsoft" | "personal" | "google") => (which === "google" ? connectGoogle() : connectMicrosoft(which === "personal")),
     onSuccess: (r) => {
       window.location.href = r.url;
     },
     onError: (e, which) => {
-      if (e instanceof ApiError && (e.status === 409 || e.code === "not_configured")) {
-        toast.error(which === "microsoft"
-          ? t("Microsoft 365 is not set up yet. Set it up in Settings > Channels > Microsoft 365 first.")
-          : t("Google sign-in is not set up yet. Add the Google app in Settings > Channels first."));
-      } else toast.error(errorMessage(e));
+      // Not set up yet: show what to create, right here.
+      if (e instanceof ApiError && (e.status === 409 || e.code === "not_configured")) setSetup(which === "google" ? "google" : "microsoft");
+      else toast.error(errorMessage(e));
     },
   });
+  const pick = (which: "microsoft" | "personal" | "google") => {
+    const ready = which === "google" ? connect?.google : connect?.microsoft;
+    if (ready === false) setSetup(which === "google" ? "google" : "microsoft");
+    else go.mutate(which);
+  };
   const close = (o: boolean) => {
     onOpenChange(o);
-    if (!o) setImap(false);
+    if (!o) {
+      setImap(false);
+      setSetup(null);
+    }
   };
+  const title = imap ? t("Add an account by IMAP") : setup === "google" ? t("Set up Google sign-in") : setup === "microsoft" ? t("Set up Microsoft sign-in") : another ? t("Add another email account") : t("Add an email account");
   return (
-    <ResponsiveDialog open={open} onOpenChange={close} title={imap ? t("Add an account by IMAP") : t("Add an email account")}
-      description={imap ? undefined : t("Sign in with Microsoft or Google, or add any other account with its IMAP settings.")}>
+    <ResponsiveDialog open={open} onOpenChange={close} title={title}
+      description={imap || setup ? undefined : t("Connect as many accounts as you like: several Gmail, several Microsoft (work or personal) and any other by IMAP.")}>
       {imap ? (
         <ImapForm onBack={() => setImap(false)} onDone={() => close(false)} />
+      ) : setup ? (
+        <div className="grid gap-3">
+          <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setSetup(null)}><ArrowLeftIcon size={14} /> {t("Back")}</Button>
+          <p className="text-[13px] text-muted">{t("This is needed once. After that, every account of this kind connects with one click.")}</p>
+          <EmailSetupPanel only={setup} onSaved={() => { void qc.invalidateQueries({ queryKey: inboxKeys.accounts }); setSetup(null); }} />
+        </div>
       ) : (
         <div className="grid gap-2">
-          <Choice icon={<MicrosoftOutlookLogoIcon size={22} className="text-[#0a64ad]" />} title={t("Microsoft 365 or Outlook")} hint={connect?.microsoft ? t("Sign in with Microsoft. Mail, calendar and Teams.") : t("Set up Microsoft 365 in Settings > Channels first.")}
-            busy={go.isPending && go.variables === "microsoft"} onClick={() => go.mutate("microsoft")} />
-          <Choice icon={<GoogleLogoIcon size={22} className="text-[#ea4335]" />} title={t("Gmail (sign in with Google)")} hint={connect?.google ? t("Sign in with Google.") : t("Google sign-in is not set up yet: use IMAP with an app password below.")}
-            busy={go.isPending && go.variables === "google"} onClick={() => go.mutate("google")} />
+          <Choice icon={<MicrosoftOutlookLogoIcon size={22} className="text-[#0a64ad]" />} title={t("Microsoft 365 (work or school)")} hint={connect?.microsoft ? t("Sign in with Microsoft. Mail, calendar and Teams.") : t("Needs Microsoft sign-in set up once: tap to see how.")}
+            busy={go.isPending && go.variables === "microsoft"} onClick={() => pick("microsoft")} />
+          <Choice icon={<MicrosoftOutlookLogoIcon size={22} className="text-[#0078d4]" />} title={t("Outlook.com or Hotmail (personal)")} hint={connect?.microsoft ? t("Sign in with your personal Microsoft account. Mail and calendar.") : t("Needs Microsoft sign-in set up once: tap to see how.")}
+            busy={go.isPending && go.variables === "personal"} onClick={() => pick("personal")} />
+          <Choice icon={<GoogleLogoIcon size={22} className="text-[#ea4335]" />} title={t("Gmail (sign in with Google)")} hint={connect?.google ? t("Sign in with Google and pick the Gmail account.") : t("Needs Google sign-in set up once: tap to see how. Or use IMAP with an app password.")}
+            busy={go.isPending && go.variables === "google"} onClick={() => pick("google")} />
           <Choice icon={<EnvelopeSimpleIcon size={22} className="text-accent" />} title={t("Any other account (IMAP)")} hint={t("Yahoo, company mail, cPanel, or Gmail with an app password.")} onClick={() => setImap(true)} />
-          {!connect?.microsoft ? (
-            <p className="text-[12.5px] text-muted">{t("Microsoft and Google sign-in need their apps set up once.")} <Link to="/channels" className="font-medium text-accent hover:underline">{t("Open Channels")}</Link></p>
-          ) : null}
+          <p className="text-[12.5px] text-muted">{t("Already connected an account? Signing in with it again just reconnects it.")} <Link to="/settings" className="font-medium text-accent hover:underline">{t("Settings > Email accounts")}</Link></p>
         </div>
       )}
     </ResponsiveDialog>
