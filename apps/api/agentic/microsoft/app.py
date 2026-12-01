@@ -39,6 +39,12 @@ DELEGATED_SCOPES = (
     " Chat.Read ChatMessage.Send Team.ReadBasic.All Channel.ReadBasic.All"
 )
 TEAMS_SCOPES = ("Chat.Read", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All")
+# My Agentic: a personal Microsoft account (Outlook.com, Hotmail, Live) connected for its mail
+# from the Inbox asks for mail and calendar only: Microsoft does not offer the Teams scopes to
+# personal accounts, so asking for them would stop the sign-in (and every token refresh).
+MAIL_SCOPES = (
+    "openid profile email offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite"
+)
 # P80: read (never write) the SharePoint and OneDrive files a person can already open, so the
 # Library can learn from a folder they link. Never part of everyone's sign-in (a tenant that
 # lets users consent only to low-risk permissions would stop every sign-in at "needs admin

@@ -3,6 +3,7 @@
 import {
   ArchiveIcon,
   CaretDownIcon,
+  DotsThreeIcon,
   EnvelopeSimpleIcon,
   FileDashedIcon,
   FlagIcon,
@@ -11,6 +12,7 @@ import {
   PencilSimpleIcon,
   PlusIcon,
   ProhibitIcon,
+  StarIcon,
   TrashIcon,
   TrayIcon,
   WarningCircleIcon,
@@ -24,6 +26,8 @@ import { toast } from "sonner";
 import { EmptyState } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
+import { ResponsiveDialog } from "@/components/ui/dialog";
+import { Field } from "@/components/ui/field";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { SearchInput } from "@/components/ui/search-input";
 import { Select } from "@/components/ui/select";
@@ -32,7 +36,9 @@ import { locale, useT } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import {
   accountsQuery,
+  accountTitle,
   ALL,
+  editAccount,
   inboxKeys,
   listPath,
   removeAccount,
@@ -67,9 +73,10 @@ const FOLDER_ICON: Record<string, Icon> = {
   junkemail: ProhibitIcon,
 };
 
-const PROVIDER_LABEL: Record<InboxAccount["provider"], string> = { microsoft: "Microsoft", google: "Gmail", imap: "IMAP" };
+const providerLabel = (a: InboxAccount) =>
+  a.provider === "microsoft" ? (a.service === "outlook" ? "Outlook.com" : "Microsoft 365") : a.provider === "google" ? "Gmail" : "IMAP";
 
-const accountName = (a: InboxAccount) => (a.label && a.label !== a.email ? a.label : a.email);
+const accountName = accountTitle;
 
 export function InboxPage() {
   const t = useT();
@@ -80,6 +87,7 @@ export function InboxPage() {
   const [adding, setAdding] = useState(false);
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [removing, setRemoving] = useState<InboxAccount | null>(null);
+  const [naming, setNaming] = useState<InboxAccount | null>(null);
   const [q, setQ] = useState("");
   const [unread, setUnread] = useState(false);
   const needle = useDebounced(q.trim());
@@ -97,7 +105,7 @@ export function InboxPage() {
     const result = search.ms ?? search.google;
     if (!result) return;
     const who = search.ms ? "Microsoft" : "Google";
-    if (result === "connected") toast.success(t("{who} account connected.", { who }));
+    if (result === "connected") toast.success(search.msg ? t("{email} is connected.", { email: search.msg }) : t("{who} account connected.", { who }));
     else toast.error(search.msg || t("{who} sign-in did not finish.", { who }));
     void qc.invalidateQueries({ queryKey: inboxKeys.all });
     void navigate({ to: "/inbox", search: {}, replace: true });
@@ -120,6 +128,29 @@ export function InboxPage() {
   const openRow = openId ? rows.find((r) => r.id === openId) : undefined;
   const openAccount = openRow?.account ?? (account === ALL ? accounts.find((a) => a.primary)?.key ?? accounts[0]?.key : account);
   const sendFrom = (account !== ALL ? accounts.find((a) => a.key === account && a.can_send) : undefined) ?? accounts.find((a) => a.primary && a.can_send) ?? accounts.find((a) => a.can_send);
+
+  const edit = useMutation({
+    mutationFn: (v: { key: string; label?: string; default?: boolean }) => editAccount(v.key, { label: v.label, default: v.default }),
+    onSuccess: (r, v) => {
+      qc.setQueryData(inboxKeys.accounts, (old: typeof home) => (old ? { ...old, accounts: r.accounts } : old));
+      toast.success(v.default ? t("New mail now goes out from this account by default.") : t("Saved."));
+      setNaming(null);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  // Name it, make it the default sender, or remove it (the sidebar, and the phone's top row).
+  const accountMenu = (a: InboxAccount) => (
+    <MenuContent align="end" className="w-60">
+      <MenuLabel>{a.email} · {providerLabel(a)}</MenuLabel>
+      <MenuSeparator />
+      <MenuItem icon={<PencilSimpleIcon />} onSelect={() => setNaming(a)}>{t("Name this account")}</MenuItem>
+      {!a.primary && a.can_send ? (
+        <MenuItem icon={<StarIcon />} onSelect={() => edit.mutate({ key: a.key, default: true })}>{t("Send from this account by default")}</MenuItem>
+      ) : null}
+      <MenuItem icon={<TrashIcon />} onSelect={() => setRemoving(a)}>{t("Remove from the inbox")}</MenuItem>
+    </MenuContent>
+  );
 
   const remove = useMutation({
     mutationFn: (a: InboxAccount) => removeAccount(a.key),
@@ -159,7 +190,9 @@ export function InboxPage() {
           <SideRow active={account === ALL} icon={TrayIcon} label={t("All inboxes")} onClick={() => go({ account: ALL })} />
           {accounts.map((a) => (
             <div key={a.key} className="group relative">
-              <SideRow active={account === a.key} icon={EnvelopeSimpleIcon} label={accountName(a)} sub={PROVIDER_LABEL[a.provider]} warn={a.status !== "ok" ? (a.error ?? t("Needs attention")) : undefined}
+              <SideRow active={account === a.key} icon={EnvelopeSimpleIcon} label={accountName(a)}
+                sub={[a.label ? a.email : providerLabel(a), a.primary ? t("Default sender") : ""].filter(Boolean).join(" · ")}
+                warn={a.status !== "ok" ? (a.error ?? t("Needs attention")) : undefined}
                 onClick={() => go({ account: a.key, folder: "inbox" })} />
               <Menu>
                 <MenuTrigger asChild>
@@ -168,16 +201,12 @@ export function InboxPage() {
                     <CaretDownIcon size={13} />
                   </button>
                 </MenuTrigger>
-                <MenuContent align="end" className="w-56">
-                  <MenuLabel>{a.email}</MenuLabel>
-                  <MenuSeparator />
-                  <MenuItem icon={<TrashIcon />} onSelect={() => setRemoving(a)}>{t("Remove from the inbox")}</MenuItem>
-                </MenuContent>
+                {accountMenu(a)}
               </Menu>
             </div>
           ))}
           <button type="button" onClick={() => setAdding(true)} className="mt-1 flex h-9 w-full items-center gap-2 rounded-sm px-2.5 text-[13px] text-accent hover:bg-surface-2">
-            <PlusIcon size={15} /> {t("Add account")}
+            <PlusIcon size={15} /> {accounts.length ? t("Add another account") : t("Add account")}
           </button>
           {account !== ALL ? (
             <>
@@ -207,10 +236,18 @@ export function InboxPage() {
                 {account !== ALL ? (
                   <Select size="sm" label={t("Folder")} value={folder} onValueChange={(v) => go({ folder: v })} options={folders.map((f) => ({ value: f.id, label: t(f.name) }))} className="w-32" />
                 ) : null}
-                <Button size="icon-sm" variant="outline" aria-label={t("Add account")} title={t("Add account")} onClick={() => setAdding(true)}><PlusIcon size={15} /></Button>
+                {current ? (
+                  <Menu>
+                    <MenuTrigger asChild>
+                      <Button size="icon-sm" variant="outline" aria-label={t("{name}: more", { name: accountName(current) })}><DotsThreeIcon size={16} /></Button>
+                    </MenuTrigger>
+                    {accountMenu(current)}
+                  </Menu>
+                ) : null}
+                <Button size="icon-sm" variant="outline" aria-label={t("Add another account")} title={t("Add another account")} onClick={() => setAdding(true)}><PlusIcon size={15} /></Button>
               </div>
               <div className="flex min-w-0 items-center gap-2">
-                <SearchInput value={q} onChange={setQ} placeholder={account === ALL ? t("Search (pick an account to search)") : t("Search mail")} className="basis-0" />
+                <SearchInput value={q} onChange={setQ} placeholder={account === ALL ? t("Search all inboxes") : t("Search mail")} className="basis-0" />
                 <button type="button" aria-pressed={unread} onClick={() => setUnread((u) => !u)}
                   className={cn("h-10 shrink-0 rounded-sm border px-2.5 text-[12.5px] font-medium", unread ? "border-accent/50 bg-accent-soft text-accent" : "border-border text-muted hover:text-fg")}>
                   {t("Unread")}
@@ -274,13 +311,28 @@ export function InboxPage() {
         </>
       )}
 
-      <AddAccountDialog open={adding} onOpenChange={setAdding} connect={home?.connect} />
+      <AddAccountDialog open={adding} onOpenChange={setAdding} connect={home?.connect} another={accounts.length > 0} />
+      {naming ? <NameDialog account={naming} busy={edit.isPending} onClose={() => setNaming(null)} onSave={(label) => edit.mutate({ key: naming.key, label })} /> : null}
       {compose ? <Composer init={compose} accounts={accounts} onClose={() => setCompose(null)} /> : null}
       <ConfirmDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)} danger
         title={t("Remove {email}?", { email: removing?.email ?? "" })} confirmLabel={t("Remove")}
         body={t("Its mail stays with the provider; it is only taken out of this inbox. You can add it again later.")}
         onConfirm={() => { if (removing) remove.mutate(removing); }} />
     </div>
+  );
+}
+
+function NameDialog({ account, busy, onClose, onSave }: { account: InboxAccount; busy: boolean; onClose: () => void; onSave: (label: string) => void }) {
+  const t = useT();
+  const [label, setLabel] = useState(account.label);
+  return (
+    <ResponsiveDialog open onOpenChange={(o) => !o && onClose()} title={t("Name this account")}
+      description={t("A short name you and your AI use for {email}, like Work or Personal. Leave it empty to show the address.", { email: account.email })}>
+      <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); onSave(label.trim()); }}>
+        <Field label={t("Name")} value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} placeholder={t("e.g. Work, Personal")} autoFocus />
+        <Button type="submit" loading={busy}>{t("Save")}</Button>
+      </form>
+    </ResponsiveDialog>
   );
 }
 

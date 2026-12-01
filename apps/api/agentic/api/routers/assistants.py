@@ -9,7 +9,7 @@ import urllib.parse
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
@@ -370,11 +370,19 @@ async def google_configure(
 
 @router.post("/integrations/google/connect")
 async def google_connect(
-    principal: Principal = Depends(assist_perm()), db: AsyncSession = Depends(get_db)
+    request: Request,
+    principal: Principal = Depends(assist_perm()),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
+    from ...microsoft import app as ms_app
+
     try:
         url = await gmail.auth_url(
-            db, principal.workspace_id, principal.user.id, principal.session_id
+            db,
+            principal.workspace_id,
+            principal.user.id,
+            principal.session_id,
+            ms_app.request_base(request.headers, request.url.scheme),
         )
         return {"url": url}
     except gmail.GmailError as e:

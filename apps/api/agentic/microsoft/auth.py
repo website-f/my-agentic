@@ -127,14 +127,20 @@ async def auth_url(
     with_files: bool = False,
     with_new_chats: bool = False,
     another: bool = False,
+    mail_only: bool = False,
 ) -> str:
     """Microsoft's sign-in page for this person. P118: `another` connects an extra account
     (personal or shared) beside their main one. `base` is the public address the callback
     returns to; it is remembered in the state so the token call uses the same one. P80:
     `with_files` also asks to read their SharePoint / OneDrive files (the Library). P102:
-    `with_new_chats` also asks to start new Teams chats (the Teams tab)."""
+    `with_new_chats` also asks to start new Teams chats (the Teams tab). My Agentic:
+    `mail_only` (a personal Outlook.com account from the Inbox) asks for app.MAIL_SCOPES."""
     cfg = await _configured(db, workspace_id)
-    scope = await scopes_for(db, cfg, workspace_id, user_id, with_files, with_new_chats)
+    scope = (
+        app.MAIL_SCOPES
+        if mail_only
+        else await scopes_for(db, cfg, workspace_id, user_id, with_files, with_new_chats)
+    )
     state = secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     challenge = (
@@ -154,6 +160,7 @@ async def auth_url(
                 "files": with_files,
                 "chats": with_new_chats,
                 "another": another,
+                "mail_only": mail_only,
             }
         ),
         ex=STATE_TTL,
@@ -242,7 +249,13 @@ async def finish(
             Msg("Mail access was not granted. Accept the mail permissions on Microsoft's screen.")
         )
     return await store(
-        db, workspace_id, user_id, tok, await profile_of(tok), another=bool(st.get("another"))
+        db,
+        workspace_id,
+        user_id,
+        tok,
+        await profile_of(tok),
+        another=bool(st.get("another")),
+        mail_only=bool(st.get("mail_only")),
     )
 
 
@@ -267,6 +280,7 @@ async def store(
     profile: dict[str, Any],
     *,
     another: bool = False,
+    mail_only: bool = False,
 ) -> MicrosoftAccount:
     """Keep this person's connection: its refresh token, encrypted. Commits. P118: their main
     account, or with `another` an extra one beside it (the same Microsoft account connected
@@ -296,7 +310,11 @@ async def store(
                     n=MAX_EXTRA_ACCOUNTS,
                 )
             )
-        acct = MicrosoftAccount(workspace_id=workspace_id, user_id=user_id, is_primary=False)
+        # My Agentic: the Inbox always adds "another"; the first one is still the main one.
+        has_main = await db.scalar(mine.where(MicrosoftAccount.is_primary.is_(True)).limit(1))
+        acct = MicrosoftAccount(
+            workspace_id=workspace_id, user_id=user_id, is_primary=has_main is None
+        )
         db.add(acct)
         await db.flush()
     if acct is None:
@@ -324,6 +342,9 @@ async def store(
     if had_chats and not changed_mailbox and not has_scope(granted, app.CHAT_CREATE):
         granted = app.with_new_chats(granted)  # P102: the same for new Teams chats
     acct.scopes = granted
+    # My Agentic: a mail-only connection (app.MAIL_SCOPES) refreshes with those scopes only.
+    prefs = {k: v for k, v in (acct.prefs or {}).items() if k != "mail_only"}
+    acct.prefs = {**prefs, "mail_only": True} if mail_only else prefs
     acct.token_enc = crypto.encrypt(tok["refresh_token"], acct.aad)
     acct.status, acct.last_error = "connected", None
     if changed_mailbox:
@@ -423,7 +444,11 @@ async def access_token(db: AsyncSession, acct: MicrosoftAccount, force: bool = F
             return str(cached)
     cfg = await _configured(db, acct.workspace_id)
     tenant = acct.tenant_id or cfg.tenant
-    want = refresh_scopes(cfg.scopes, acct.scopes)
+    want = (
+        app.MAIL_SCOPES
+        if (acct.prefs or {}).get("mail_only")
+        else refresh_scopes(cfg.scopes, acct.scopes)
+    )
     status, tok = await _token_call(
         tenant,
         {

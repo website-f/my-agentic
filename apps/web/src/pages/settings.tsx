@@ -1,4 +1,4 @@
-import { ArrowRightIcon, BuildingOfficeIcon, CheckCircleIcon, KeyIcon, MonitorIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
+import { ArrowRightIcon, BuildingOfficeIcon, CheckCircleIcon, EnvelopeSimpleIcon, KeyIcon, MonitorIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { RadioGroup } from "radix-ui";
@@ -13,6 +13,7 @@ import { IconTile, Page, PageHeader, Section, type Tone } from "@/components/pag
 import { Card, CardHeader } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
 import { msg, useT } from "@/i18n";
+import { EmailSetupPanel } from "@/pages/inbox/setup";
 import { meQuery } from "@/lib/queries";
 import { ROLE_INFO } from "@/lib/types";
 import { useTheme, type ThemePref } from "@/lib/stores";
@@ -89,6 +90,17 @@ export function SettingsPage() {
         <div className="divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-surface">
           <LinkRow to="/change-password" icon={KeyIcon} tone="warn" title={t("Change password")} body={t("Your password for this app. It is not your email password. Changing it signs out your other devices.")} />
           {me.role === "owner" ? <AccountEmailRow email={me.user.email} /> : null}
+        </div>
+      </Section>
+
+      {/* Several Gmail, Microsoft (work or personal Outlook.com) and IMAP accounts: the
+          one-time Google / Microsoft app setup, then connect each account from the Inbox. */}
+      <Section title={t("Email accounts")} description={t("Connect as many Gmail, Microsoft 365, Outlook.com and other accounts as you like. Google and Microsoft sign-in need their apps set up once here.")}>
+        <div className="grid gap-3">
+          <div className="overflow-hidden rounded-[var(--radius-md)] border border-border bg-surface">
+            <LinkRow to="/inbox" icon={EnvelopeSimpleIcon} tone="accent" title={t("Open the Inbox")} body={t("Add, name, remove and pick the default sending account there.")} />
+          </div>
+          {me.role === "owner" ? <EmailSetupPanel /> : null}
         </div>
       </Section>
 

@@ -1,7 +1,9 @@
 """My Agentic: the Inbox, every email account in one page (agentic/inbox/service.py).
 
 GET    /api/inbox/accounts                       my accounts (Microsoft, Gmail, IMAP) + how to add
-DELETE /api/inbox/accounts/{key}                 disconnect a Gmail or IMAP account
+PATCH  /api/inbox/accounts/{key}                 its name ("Work"), or make it the default sender
+DELETE /api/inbox/accounts/{key}                 disconnect one account (the others stay)
+GET    /api/inbox/setup                          what the Google / Microsoft apps need (redirects)
 GET    /api/inbox/messages?account=&folder=&q=   a folder page (account=all: every inbox merged)
 GET    /api/inbox/messages/{id}?account=         one message
 POST   /api/inbox/messages/{id}/read             mark read / unread
@@ -18,8 +20,9 @@ which asks for approval by default).
 import urllib.parse
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.db import get_db
@@ -59,34 +62,121 @@ async def list_accounts(
     }
 
 
+class AccountEditIn(BaseModel):
+    label: str | None = Field(default=None, max_length=40)
+    default: bool | None = None  # true: new mail goes out from this account
+
+
+@router.patch("/accounts/{key}")
+async def edit_account(
+    key: str,
+    body: AccountEditIn,
+    principal: Principal = Depends(require("read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """What I call this account, and whether it is the one new mail goes out from."""
+    ws, uid = principal.workspace_id, principal.user.id
+    try:
+        if body.label is not None:
+            await service.set_label(db, ws, uid, key, body.label)
+        if body.default:
+            await service.set_default(db, ws, uid, key)
+    except InboxError as e:
+        raise _fail(e) from e
+    await db.commit()
+    return {"accounts": [a.dict() for a in await service.accounts(db, ws, uid)]}
+
+
 @router.delete("/accounts/{key}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_account(
     key: str,
     principal: Principal = Depends(require("read")),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Gmail (Google access revoked) or IMAP (the stored password deleted). A Microsoft account
-    is removed with DELETE /api/integrations/microsoft/accounts/{id}."""
+    """Disconnect one account; every other one stays. Gmail: Google access revoked. IMAP: the
+    stored password deleted. Microsoft: its tokens and synced mail deleted; when it was the
+    main one, the oldest other Microsoft account becomes the main one."""
     from ...assistants import gmail
+    from ...microsoft import sync
+    from ...models import Membership, MicrosoftAccount
 
     try:
         p = await service.pick(db, principal.workspace_id, principal.user.id, key)
     except InboxError as e:
         raise _fail(e) from e
+    after: MicrosoftAccount | None = None
     if p.kind == "ms":
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "use_microsoft",
-            "Remove a Microsoft account from its own menu.",
-        )
+        acct: MicrosoftAccount = p.row
+        if acct.status != "disconnected":
+            await sync.disconnect_account(db, acct)  # commits
+        if acct.is_primary:
+            after = await db.scalar(
+                select(MicrosoftAccount)
+                .where(
+                    MicrosoftAccount.workspace_id == principal.workspace_id,
+                    MicrosoftAccount.user_id == principal.user.id,
+                    MicrosoftAccount.id != acct.id,
+                )
+                .order_by(MicrosoftAccount.created_at)
+                .limit(1)
+            )
+            member = await db.get(Membership, (principal.workspace_id, principal.user.id))
+            if member is not None and acct.ms_user_id and member.ms_oid == acct.ms_user_id:
+                member.ms_oid = member.ms_tenant_id = None
     if p.kind == "g":
         await gmail.revoke(db, p.row)
     await db.delete(p.row)
+    await service.forget_account(db, principal.user.id, key)
+    await db.flush()
+    if after is not None:  # one main Microsoft account per person (a unique index)
+        after.is_primary = True
     await audit.record(
         db, principal.workspace_id, principal.actor, "inbox.account_removed", target=key
     )
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/setup")
+async def setup(
+    request: Request,
+    principal: Principal = Depends(require("read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """What to create once so Gmail and Microsoft sign-in work: the redirect URIs exactly as
+    this server sends them, the scopes, and whether each app is set up. Secrets are never
+    returned. Saving goes to PUT /api/integrations/google and PUT /api/integrations/microsoft
+    (owner and admins)."""
+    from ...assistants import gmail
+    from ...core.security import can
+
+    base = ms_app.request_base(request.headers, request.url.scheme)
+    ms = await ms_app.load(db, principal.workspace_id)
+    google = await gmail.app_credentials(db, principal.workspace_id)
+    manage = can(principal.role, "channels.manage")
+    return {
+        "public_url": base,
+        "https": base.startswith("https://"),
+        "can_configure": manage,
+        "google": {
+            "configured": google is not None,
+            "client_id": (google[0] if google else None) if manage else None,
+            "redirect_uris": [gmail.redirect_uri(base)],
+            "javascript_origins": [base],
+            "scopes": ["openid", "email", *gmail.SCOPES],
+            "apis": ["Gmail API", "Google Calendar API"],
+        },
+        "microsoft": {
+            "configured": ms.configured,
+            "source": ms.source or None,
+            "tenant": ms.tenant,
+            "personal_accounts": ms.tenant == "common",
+            "redirect_uris": [ms_app.redirect_uri(base)],
+            "scopes": ms_app.DELEGATED_SCOPES.split(),
+            "personal_scopes": ms_app.MAIL_SCOPES.split(),
+            "account_types": "AzureADandPersonalMicrosoftAccount",
+        },
+    }
 
 
 @router.get("/messages")

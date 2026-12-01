@@ -13,9 +13,12 @@ export interface InboxAccount {
   email: string;
   label: string;
   status: "ok" | "error" | "needs_reconnect";
+  /** The account new mail goes out from by default. */
   primary: boolean;
   can_send: boolean;
   error: string | null;
+  /** outlook | microsoft365 | gmail | yahoo | cpanel | other ... */
+  service?: string;
 }
 
 export interface InboxFolder {
@@ -151,14 +154,39 @@ export interface AiIn {
 
 export const askAi = (body: AiIn) => api<{ text: string; subject: string }>("/api/inbox/ai", "POST", body);
 
-/** Remove an account from the inbox: Gmail and IMAP here, Microsoft through its own connection. */
-export function removeAccount(key: string) {
-  if (key.startsWith("ms:")) return api<unknown>(`/api/integrations/microsoft/accounts/${encodeURIComponent(key.slice(3))}`, "DELETE");
-  return api<unknown>(`/api/inbox/accounts/${encodeURIComponent(key)}`, "DELETE");
+/** Remove one account from the inbox (Microsoft, Gmail or IMAP); every other one stays. */
+export const removeAccount = (key: string) => api<unknown>(`/api/inbox/accounts/${encodeURIComponent(key)}`, "DELETE");
+
+/** Name an account ("Work") and/or make it the one new mail goes out from. */
+export const editAccount = (key: string, body: { label?: string; default?: boolean }) =>
+  api<{ accounts: InboxAccount[] }>(`/api/inbox/accounts/${encodeURIComponent(key)}`, "PATCH", body);
+
+/** Microsoft sign-in for one more account. `personal`: Outlook.com / Hotmail (mail and calendar only). */
+export const connectMicrosoft = (personal = false) =>
+  api<{ url: string }>("/api/integrations/microsoft/connect", "POST", { another: true, mail_only: personal });
+export const connectGoogle = () => api<{ url: string }>("/api/integrations/google/connect", "POST");
+
+/** What the Google and Microsoft apps need once (GET /api/inbox/setup). */
+export interface EmailSetup {
+  public_url: string;
+  https: boolean;
+  can_configure: boolean;
+  google: { configured: boolean; client_id: string | null; redirect_uris: string[]; javascript_origins: string[]; scopes: string[]; apis: string[] };
+  microsoft: { configured: boolean; source: string | null; tenant: string; personal_accounts: boolean; redirect_uris: string[]; scopes: string[]; personal_scopes: string[]; account_types: string };
 }
 
-export const connectMicrosoft = () => api<{ url: string }>("/api/integrations/microsoft/connect", "POST", { another: true });
-export const connectGoogle = () => api<{ url: string }>("/api/integrations/google/connect", "POST");
+export const setupQuery = queryOptions({
+  queryKey: ["inbox", "setup"] as const,
+  queryFn: () => api<EmailSetup>("/api/inbox/setup"),
+  staleTime: 60_000,
+});
+
+export const saveGoogleApp = (client_id: string, client_secret: string) => api<unknown>("/api/integrations/google", "PUT", { client_id, client_secret });
+export const saveMicrosoftApp = (client_id: string, client_secret: string) =>
+  api<unknown>("/api/integrations/microsoft", "PUT", { client_id, client_secret, tenant: "common" });
+
+/** How an account shows: the owner's name for it, else its address. */
+export const accountTitle = (a: Pick<InboxAccount, "label" | "email">) => (a.label && a.label !== a.email ? a.label : a.email);
 
 export type ImapProvider = "gmail" | "yahoo" | "outlook" | "cpanel" | "other";
 
