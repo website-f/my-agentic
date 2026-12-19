@@ -3,8 +3,12 @@ answers.
 
 GET  /api/wa/status                          the number: connected?, its id, my linked phones
 GET  /api/wa/chats?limit=&offset=            newest chats first, each with its AI rule
-GET  /api/wa/chats/{chat}/messages?limit=    a chat's newest messages (oldest first)
+GET  /api/wa/chats/{chat}/messages?limit=&before=   a chat's newest messages (oldest first);
+                                             before (unix seconds): older ones
 POST /api/wa/chats/{chat}/messages           send as the number ({text, reply_to})
+POST /api/wa/chats/{chat}/media?name=&caption=&reply_to=   send a photo, video or file (the
+                                             raw bytes, X-File-Type; like POST /api/files)
+GET  /api/wa/chats/{chat}/messages/{id}/media   a message's photo/video/file, from WAHA
 POST /api/wa/chats/{chat}/seen               mark it read
 GET  /api/wa/chats/{chat}/rule               when the AI answers there
 PUT  /api/wa/chats/{chat}/rule               {mode: off|me|everyone, agent_id, instructions, name}
@@ -14,10 +18,14 @@ Only the owner uses this (single user). Messages typed here carry the invisible 
 number's own AI never answers them.
 """
 
+import mimetypes
+import re
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...channels import deliver, whatsapp
 from ...core.db import get_db
 from ...core.fence import fence
+from ...core.security import can
 from ...mailbox.models import WaChatRule, WaMember
 from ...models import Agent, Channel, ChannelLink
 from ...services import audit
@@ -91,11 +100,23 @@ async def wa_status(
             "status": "MISSING",
             "me": None,
             "links": [],
+            "gateway": None,
+            "watch": None,
+            "can_manage": can(principal.role, "channels.manage"),
         }
     try:
         st = await whatsapp.waha_status(cfg)
     except Exception:  # noqa: BLE001
         st = {"status": "UNREACHABLE", "me": None}
+    from ...channels import wa_watch
+    from .whatsapp import gateway_info
+
+    gateway = None
+    if st["status"] != "UNREACHABLE":
+        try:
+            gateway = await gateway_info(cfg)
+        except Exception:  # noqa: BLE001 - the version is a nicety
+            gateway = None
     links = (
         await db.scalars(
             select(ChannelLink).where(
@@ -109,6 +130,10 @@ async def wa_status(
         "status": st["status"],
         "me": st.get("me"),
         "links": [{"id": x.id, "number": x.external_id.split("@")[0]} for x in links],
+        # My Agentic: the gateway's version (an old one stops connecting) and the watchdog
+        "gateway": gateway,
+        "watch": wa_watch.summary(ch.state),
+        "can_manage": can(principal.role, "channels.manage"),
     }
 
 
@@ -137,14 +162,16 @@ async def chats(
 async def messages(
     chat_id: str,
     limit: int = Query(default=60, ge=1, le=200),
+    before: int | None = Query(default=None, ge=1, le=10_000_000_000),
     principal: Principal = Depends(require("read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     _, cfg = await _channel(db, principal)
     try:
-        return {"messages": await whatsapp.waha_messages(cfg, chat_id, limit)}
+        rows = await whatsapp.waha_messages(cfg, chat_id, limit, before=before)
     except Exception as e:  # noqa: BLE001
         raise _wa_fail(e) from e
+    return {"messages": rows, "more": len(rows) >= limit}
 
 
 class SendIn(BaseModel):
@@ -169,6 +196,162 @@ async def send(
     )
     await db.commit()
     return {"id": mid}
+
+
+def _too_large(kind: str) -> Exception:
+    return api_error(
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        "file_too_large",
+        "That file is too large to send on WhatsApp (up to {mb} MB).",
+        mb=whatsapp.media_limit(kind) // (1024 * 1024),
+    )
+
+
+@router.post("/chats/{chat_id}/media")
+async def send_media(
+    chat_id: str,
+    request: Request,
+    name: str = Query(default="file", min_length=1, max_length=200),
+    caption: str = Query(default="", max_length=1000),
+    reply_to: str = Query(default="", max_length=200),
+    principal: Principal = Depends(require("read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """A photo (sent as a photo, re-encoded when large), a video, or any other file (sent as
+    a document), as the number. The body is the file's bytes; X-File-Type its type."""
+    import asyncio
+
+    ch, cfg = await _channel(db, principal)
+    mime = request.headers.get("x-file-type", "")[:120].split(";")[0].strip().lower()
+    mime = mime or "application/octet-stream"
+    kind = whatsapp.media_kind(mime)
+    limit = max(whatsapp.media_limit(kind), whatsapp.MAX_DOCUMENT)
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > limit:
+            raise _too_large(kind)
+    if not data:
+        raise api_error(status.HTTP_400_BAD_REQUEST, "empty_file", "That file is empty.")
+    raw, filename = bytes(data), name.strip().replace("/", "_").replace("\\", "_")[:200]
+    if kind == "image":
+        try:
+            raw, mime, filename = await asyncio.to_thread(
+                whatsapp.prepare_photo, raw, mime, filename
+            )
+        except ValueError:
+            kind = "document"  # not readable as a photo here (a HEIC, say): sent as a file
+    if len(raw) > (whatsapp.MAX_IMAGE if kind == "image" else whatsapp.media_limit(kind)):
+        raise _too_large(kind)
+    try:
+        mid, sent = await whatsapp.waha_send_media(
+            cfg, chat_id, raw, mime, filename, caption.strip(), reply_to, kind=kind
+        )
+    except Exception as e:  # noqa: BLE001
+        raise _wa_fail(e) from e
+    await audit.record(
+        db,
+        principal.workspace_id,
+        principal.actor,
+        "whatsapp.sent",
+        target=chat_id[:200],
+        after={"kind": sent, "size": len(raw), "name": filename[:120]},
+    )
+    await db.commit()
+    return {"id": mid, "kind": sent}
+
+
+# A message's file, as the page shows it. WAHA's file addresses are internal (and need its
+# key), so the bytes come through here; a small in-process cache serves the repeats and the
+# byte ranges a video player asks for.
+PROXY_MAX = 64 * 1024 * 1024
+_CACHE: "OrderedDict[tuple[str, str], tuple[bytes, str, str]]" = OrderedDict()
+CACHE_BYTES = 160 * 1024 * 1024
+# Shown in the page itself; anything else (HTML, SVG...) is only ever downloaded.
+INLINE = ("image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf")
+
+
+def _cache_put(key: tuple[str, str], item: tuple[bytes, str, str]) -> None:
+    _CACHE[key] = item
+    _CACHE.move_to_end(key)
+    while sum(len(v[0]) for v in _CACHE.values()) > CACHE_BYTES and len(_CACHE) > 1:
+        _CACHE.popitem(last=False)
+
+
+def _ranged(data: bytes, header: str) -> tuple[int, int] | None:
+    m = re.match(r"^bytes=(\d*)-(\d*)$", (header or "").strip())
+    if not m or (not m[1] and not m[2]):
+        return None
+    size = len(data)
+    if m[1]:
+        start, end = int(m[1]), int(m[2]) if m[2] else size - 1
+    else:  # the last N bytes
+        start, end = max(0, size - int(m[2])), size - 1
+    if start >= size or start > end:
+        return (-1, -1)
+    return start, min(end, size - 1)
+
+
+@router.get("/chats/{chat_id}/messages/{message_id}/media")
+async def message_media(
+    chat_id: str,
+    message_id: str,
+    request: Request,
+    download: bool = False,
+    principal: Principal = Depends(require("read")),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    ch, cfg = await _channel(db, principal)
+    key = (ch.id, message_id)
+    item = _CACHE.get(key)
+    if item is None:
+        try:
+            m = await whatsapp.waha_message(cfg, chat_id, message_id)
+        except Exception as e:  # noqa: BLE001
+            raise _wa_fail(e) from e
+        media = (m or {}).get("media") or {}
+        if not media.get("path"):
+            raise api_error(
+                status.HTTP_404_NOT_FOUND,
+                "no_media",
+                "WhatsApp no longer has this file (it may have expired on the phone).",
+            )
+        try:
+            data = await whatsapp.waha_file(cfg, media["path"], PROXY_MAX)
+        except Exception as e:  # noqa: BLE001
+            raise _wa_fail(e) from e
+        mime = str(media.get("mimetype") or "application/octet-stream").split(";")[0].strip()
+        item = (data, mime, str(media.get("filename") or ""))
+        _cache_put(key, item)
+    else:
+        _CACHE.move_to_end(key)
+    data, mime, filename = item
+    safe = mime in INLINE or mime.startswith(("video/", "audio/"))
+    disposition = "inline" if safe and not download else "attachment"
+    ext = mimetypes.guess_extension(mime) or ""
+    fname = filename or f"whatsapp-{message_id[-12:]}{ext}"
+    headers = {
+        "Cache-Control": "private, max-age=86400",
+        "Accept-Ranges": "bytes",
+        "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(fname)}",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; sandbox",
+    }
+    rng = _ranged(data, request.headers.get("range", ""))
+    out_type = mime if safe else "application/octet-stream"
+    if rng == (-1, -1):
+        return Response(
+            status_code=416, headers={**headers, "Content-Range": f"bytes */{len(data)}"}
+        )
+    if rng:
+        start, end = rng
+        return Response(
+            data[start : end + 1],
+            status_code=206,
+            media_type=out_type,
+            headers={**headers, "Content-Range": f"bytes {start}-{end}/{len(data)}"},
+        )
+    return Response(data, media_type=out_type, headers=headers)
 
 
 @router.post("/chats/{chat_id}/seen")

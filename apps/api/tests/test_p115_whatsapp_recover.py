@@ -89,27 +89,40 @@ async def test_start_after_a_drop_just_reconnects(client, gateway):
 
 
 async def test_the_watchdog_restarts_then_tells_the_channel_managers(client, gateway):
+    """My Agentic (19 Dec 2026): it keeps trying with growing waits instead of giving up after
+    two, and tells the owner once when tries pile up within 30 minutes."""
     ch = await _channel(client, gateway)
     gateway.status, gateway.dead = "FAILED", True
-    for _ in range(wa_watch.MAX_RESTARTS):
-        async with SessionLocal() as db:
-            out = await wa_watch.watch(db)
-        assert out["wa_restarted"] == 1 and out["wa_down"] == 0
+    t = 1_000_000.0
     async with SessionLocal() as db:
-        out = await wa_watch.watch(db)
-        assert out["wa_restarted"] == 0 and out["wa_down"] == 1
+        out = await wa_watch.watch(db, now=t)
+    assert out["wa_restarted"] == 1 and out["wa_down"] == 0
+    async with SessionLocal() as db:  # within the first wait: left alone
+        out = await wa_watch.watch(db, now=t + 30)
+    assert out["wa_restarted"] == 0
+    t += wa_watch.BACKOFF[0] + 1
+    async with SessionLocal() as db:
+        out = await wa_watch.watch(db, now=t)
+    assert out["wa_restarted"] == 1 and out["wa_down"] == 0
+    t += wa_watch.BACKOFF[1] + 1
+    async with SessionLocal() as db:
+        out = await wa_watch.watch(db, now=t)
+        assert out["wa_restarted"] == 1 and out["wa_down"] == 1  # the third try: told
         row = await db.get(Channel, ch)
-        assert row.state["needs_scan"] is True and row.state["status"] == "FAILED"
-        # Told once a day (the owner manages channels): no second notice on the next round.
+        assert row.state["w_told"] == "trouble" and row.state["status"] == "FAILED"
         before = len((await db.scalars(select(Delivery))).all())
-        await wa_watch.watch(db)
+    t += wa_watch.BACKOFF[2] + 1
+    async with SessionLocal() as db:  # still trying, but no second notice
+        out = await wa_watch.watch(db, now=t)
+        assert out["wa_restarted"] == 1 and out["wa_down"] == 0
         assert len((await db.scalars(select(Delivery))).all()) == before
     # Back to work: the count resets.
     gateway.status = "WORKING"
     async with SessionLocal() as db:
-        await wa_watch.watch(db)
+        await wa_watch.watch(db, now=t + 5)
         row = await db.get(Channel, ch)
         assert row.state["restarts"] == 0 and "needs_scan" not in row.state
+        assert "w_told" not in row.state
 
 
 async def test_the_watchdog_brings_back_a_dropped_session(client, gateway):

@@ -103,11 +103,72 @@ async def waha_status(cfg: Config) -> dict[str, Any]:
     return {"status": (s or {}).get("status", "UNKNOWN"), "me": (s or {}).get("me")}
 
 
-RECOVER_WAIT, RECOVER_STEP = 14.0, 2.0  # seconds a restart may take to settle (tests: 0)
+RECOVER_WAIT, RECOVER_STEP = 14.0, 1.0  # seconds a restart may take to settle (tests: 0)
 
 
 async def waha_restart(cfg: Config) -> None:
     await _waha(cfg, "POST", f"/api/sessions/{cfg.session}/restart")
+
+
+async def waha_kick(cfg: Config) -> None:
+    """A session hanging in STARTING: stop it, then start it again (a restart can hang too)."""
+    with contextlib.suppress(WhatsAppError):
+        await _waha(cfg, "POST", f"/api/sessions/{cfg.session}/stop")
+    try:
+        await _waha(cfg, "POST", f"/api/sessions/{cfg.session}/start")
+    except WhatsAppError as e:
+        if e.status not in (409, 422):  # already starting
+            raise
+
+
+# The gateway's version (GET /api/server/version; WAHA before 2024.x: /api/version), kept a
+# few minutes per gateway so the page and the watchdog do not ask on every call.
+_VERSIONS: dict[str, tuple[float, dict[str, Any] | None]] = {}
+VERSION_TTL = 600.0
+
+
+async def waha_version(cfg: Config) -> dict[str, Any] | None:
+    """{"version": "2026.12.1", "engine": "NOWEB", "tier": "CORE"} or None (not answering)."""
+    import time
+
+    key = cfg.base_url.rstrip("/")
+    hit = _VERSIONS.get(key)
+    if hit and time.monotonic() - hit[0] < (VERSION_TTL if hit[1] else 60.0):
+        return hit[1]
+    out: dict[str, Any] | None = None
+    for path in ("/api/server/version", "/api/version"):
+        try:
+            data = await _waha(cfg, "GET", path)
+        except WhatsAppError as e:
+            if e.status in (404, 405):
+                continue
+            break
+        except Exception:  # noqa: BLE001 - not answering: unknown
+            break
+        if isinstance(data, dict) and data.get("version"):
+            out = {
+                "version": str(data.get("version") or ""),
+                "engine": str(data.get("engine") or ""),
+                "tier": str(data.get("tier") or ""),
+            }
+        break
+    _VERSIONS[key] = (time.monotonic(), out)
+    return out
+
+
+def version_age_months(version: str, today: Any = None) -> int | None:
+    """How many months old a WAHA release is ("2026.9.1" in December 2026: 3). WAHA versions
+    are year.month.patch; anything else is unknown (None)."""
+    from datetime import date
+
+    m = re.match(r"^v?(\d{4})\.(\d{1,2})", (version or "").strip())
+    if not m:
+        return None
+    today = today or date.today()
+    return max(0, (today.year * 12 + today.month) - (int(m[1]) * 12 + int(m[2])))
+
+
+OUTDATED_MONTHS = 3  # WhatsApp changes its protocol often; an older gateway starts failing
 
 
 async def _settled(cfg: Config) -> dict[str, Any]:
@@ -611,32 +672,153 @@ def chat_row(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# The raw WhatsApp message type (NOWEB's _data.message) -> what the page shows.
+_KINDS = {
+    "imageMessage": "image",
+    "videoMessage": "video",
+    "ptvMessage": "video",
+    "audioMessage": "audio",
+    "documentMessage": "document",
+    "documentWithCaptionMessage": "document",
+    "stickerMessage": "sticker",
+    "locationMessage": "location",
+    "liveLocationMessage": "location",
+    "contactMessage": "contact",
+    "contactsArrayMessage": "contact",
+}
+THUMB_MAX = 24_000  # bytes of an inline preview (WhatsApp's own are 2-10 kB)
+
+
+def _raw_bytes(v: Any) -> bytes | None:
+    """A thumbnail as WAHA serialises it: base64 text, {"type":"Buffer","data":[..]} or
+    {"0":12,"1":34,...} (a Uint8Array through JSON)."""
+    try:
+        if isinstance(v, str) and v:
+            return base64.b64decode(v, validate=False)
+        if isinstance(v, dict):
+            if isinstance(v.get("data"), list):
+                return bytes(int(x) & 255 for x in v["data"])
+            if v and all(str(k).isdigit() for k in v):
+                return bytes(int(v[k]) & 255 for k in sorted(v, key=int))
+        if isinstance(v, list) and v:
+            return bytes(int(x) & 255 for x in v)
+    except (ValueError, TypeError):
+        return None
+    return None
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, dict):  # a protobuf Long: {"low": n, "high": 0, "unsigned": true}
+        v = v.get("low")
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _inner(msg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The message's own type and body, unwrapping view-once / ephemeral / caption wrappers."""
+    for _ in range(3):
+        for wrap in (
+            "ephemeralMessage",
+            "viewOnceMessage",
+            "viewOnceMessageV2",
+            "documentWithCaptionMessage",
+        ):
+            if isinstance(msg.get(wrap), dict) and isinstance(msg[wrap].get("message"), dict):
+                msg = msg[wrap]["message"]
+                break
+        else:
+            break
+    for k, v in msg.items():
+        if k in _KINDS and isinstance(v, dict):
+            return k, v
+    return "", {}
+
+
+def media_info(m: dict[str, Any]) -> dict[str, Any] | None:
+    """What the page needs to draw a message's media: kind, type, name, size, length, shape
+    and a tiny inline preview. None for a plain text message."""
+    raw = ((m.get("_data") or {}).get("message")) or {}
+    kind_key, body = _inner(raw) if isinstance(raw, dict) else ("", {})
+    media = m.get("media") or {}
+    if not m.get("hasMedia") and _KINDS.get(kind_key) != "location":
+        return None
+    mime = str(media.get("mimetype") or body.get("mimetype") or "").split(";")[0].strip()
+    kind = _KINDS.get(kind_key, "")
+    if not kind:
+        kind = (
+            "image"
+            if mime.startswith("image/")
+            else "video"
+            if mime.startswith("video/")
+            else "audio"
+            if mime.startswith("audio/")
+            else "document"
+        )
+    if kind == "audio" and body.get("ptt"):
+        kind = "voice"
+    if kind == "image" and mime == "image/webp" and kind_key == "stickerMessage":
+        kind = "sticker"
+    thumb = _raw_bytes(body.get("jpegThumbnail"))
+    out: dict[str, Any] = {
+        "kind": kind,
+        "mimetype": mime,
+        "filename": str(media.get("filename") or body.get("fileName") or body.get("title") or ""),
+        "size": int(_num(body.get("fileLength")) or 0) or None,
+        "seconds": _num(body.get("seconds")),
+        "width": int(_num(body.get("width")) or 0) or None,
+        "height": int(_num(body.get("height")) or 0) or None,
+        "pages": int(_num(body.get("pageCount")) or 0) or None,
+        "thumb": (
+            f"data:image/jpeg;base64,{base64.b64encode(thumb).decode()}"
+            if thumb and len(thumb) <= THUMB_MAX
+            else None
+        ),
+        "error": bool(media.get("error")),
+    }
+    if kind == "location":
+        out["lat"] = _num(body.get("degreesLatitude"))
+        out["lng"] = _num(body.get("degreesLongitude"))
+        out["filename"] = str(body.get("name") or body.get("address") or "")
+    return out
+
+
 def message_row(m: dict[str, Any]) -> dict[str, Any]:
     key = (m.get("_data") or {}).get("key") or {}
     media = m.get("media") or {}
     reply = m.get("replyTo") or {}
     murl = urlparse(str(media.get("url") or ""))
     mpath = murl.path + (f"?{murl.query}" if murl.query else "")
+    info = media_info(m)
+    body = _clean(str(m.get("body") or ""))
+    if not body and info:  # a caption NOWEB left inside the raw message
+        _, raw = _inner(((m.get("_data") or {}).get("message")) or {})
+        body = _clean(str(raw.get("caption") or ""))
     return {
         "id": str(m.get("id") or ""),
         "from_me": bool(m.get("fromMe")),
         "sender": str(m.get("participant") or key.get("participant") or m.get("from") or ""),
         "sender_name": str(((m.get("_data") or {}).get("pushName")) or ""),
-        "text": _clean(str(m.get("body") or "")),
+        "text": body,
         "at": _ts(m.get("timestamp")),
+        "ts": int(_num(m.get("timestamp")) or 0),
         "ack": m.get("ackName") or m.get("ack"),
         "media": {
-            "mimetype": media.get("mimetype") or "",
-            "filename": media.get("filename") or "",
+            "mimetype": media.get("mimetype") or (info or {}).get("mimetype") or "",
+            "filename": media.get("filename") or (info or {}).get("filename") or "",
             "url": media.get("url") or "",
             # WAHA's own copy (downloadMedia=true), fetched with the API key: /api/files/...
             "path": mpath if mpath.startswith("/api/files/") else "",
+            **(info or {}),
         }
-        if m.get("hasMedia")
+        if m.get("hasMedia") or info
         else None,
         "reply_to": {
             "id": str(reply.get("id") or ""),
             "text": _clean(str(reply.get("body") or ""))[:200],
+            "sender": str(reply.get("participant") or ""),
         }
         if reply
         else None,
@@ -661,21 +843,153 @@ async def waha_chats(cfg: Config, limit: int = 50, offset: int = 0) -> list[dict
 
 
 async def waha_messages(
-    cfg: Config, chat_id: str, limit: int = 50, media: bool = False
+    cfg: Config, chat_id: str, limit: int = 50, media: bool = False, before: int | None = None
 ) -> list[dict[str, Any]]:
     """A chat's newest messages, oldest first (for reading top to bottom). media=True has
-    WAHA download each message's file too (its media.path is then set)."""
+    WAHA download each message's file too (its media.path is then set). `before` (unix
+    seconds): only messages sent at or before then, for loading older ones (the page drops
+    the repeats of that same second)."""
     from urllib.parse import quote
 
+    q = f"?limit={max(1, min(limit, 200))}&downloadMedia={'true' if media else 'false'}"
+    if before:
+        q += f"&filter.timestamp.lte={int(before)}"
     rows = await _waha(
-        cfg,
-        "GET",
-        f"/api/{cfg.session}/chats/{quote(chat_id, safe='@.')}/messages"
-        f"?limit={max(1, min(limit, 200))}&downloadMedia={'true' if media else 'false'}",
+        cfg, "GET", f"/api/{cfg.session}/chats/{quote(chat_id, safe='@.')}/messages{q}"
     )
     out = [message_row(m) for m in rows or [] if isinstance(m, dict)]
     out.sort(key=lambda m: m["at"] or "")
     return out
+
+
+async def waha_message(cfg: Config, chat_id: str, message_id: str) -> dict[str, Any] | None:
+    """One message, its file downloaded by WAHA (media.path set). Older WAHA without the
+    single-message call: looked up among the chat's newest 100."""
+    from urllib.parse import quote
+
+    path = (
+        f"/api/{cfg.session}/chats/{quote(chat_id, safe='@.')}/messages/"
+        f"{quote(message_id, safe='@._-')}?downloadMedia=true"
+    )
+    try:
+        m = await _waha(cfg, "GET", path)
+        if isinstance(m, dict) and m:
+            return message_row(m)
+    except WhatsAppError as e:
+        if e.status not in (400, 404, 405, 501):
+            raise
+    for row in await waha_messages(cfg, chat_id, 100, media=True):
+        if row["id"] == message_id or row["id"].endswith(f"_{message_id}"):
+            return row
+    return None
+
+
+async def waha_file(cfg: Config, path: str, max_bytes: int) -> bytes:
+    """A file WAHA keeps under /api/files/ (fetched with the API key, never from elsewhere)."""
+    if not path.startswith("/api/files/") or ".." in path:
+        raise WhatsAppError("Not a WAHA file.", 400)
+    return await download_media(cfg, path, max_bytes)
+
+
+# What the WhatsApp page may send (bytes). WhatsApp itself takes 16 MB videos and 100 MB
+# documents, but WAHA receives them base64-encoded in one JSON body: kept modest.
+MAX_IMAGE_IN = 25 * 1024 * 1024  # a large photo is re-encoded to a smaller JPEG first
+MAX_IMAGE = 5 * 1024 * 1024
+MAX_VIDEO = 16 * 1024 * 1024
+MAX_DOCUMENT = 25 * 1024 * 1024
+IMAGE_EDGE = 2560  # pixels on the long side of a re-encoded photo
+PHOTO_TYPES = ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif")
+
+
+def media_kind(mime: str) -> str:
+    """How a file is sent: "image" (a photo), "video", or "document" (anything else; a GIF,
+    an SVG or an audio file go as a file too)."""
+    m = (mime or "").split(";")[0].strip().lower()
+    if m in PHOTO_TYPES:
+        return "image"
+    if m.startswith("video/"):
+        return "video"
+    return "document"
+
+
+def media_limit(kind: str) -> int:
+    return {"image": MAX_IMAGE_IN, "video": MAX_VIDEO}.get(kind, MAX_DOCUMENT)
+
+
+def prepare_photo(data: bytes, mime: str, filename: str) -> tuple[bytes, str, str]:
+    """A photo as WhatsApp wants it: JPEG, upright, at most IMAGE_EDGE px and MAX_IMAGE bytes.
+    A small JPEG goes as it is. Raises ValueError when it cannot be read as an image (the
+    caller then sends it as a document)."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    if mime == "image/jpeg" and len(data) <= 1_500_000:
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                if max(im.size) <= IMAGE_EDGE:
+                    return data, mime, filename
+        except Exception as e:  # noqa: BLE001 - not a readable image
+            raise ValueError(str(e)) from e
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA", "P"):
+                im = im.convert("RGBA")
+                bg = Image.new("RGB", im.size, (255, 255, 255))
+                bg.paste(im, mask=im.split()[-1])
+                im = bg
+            elif im.mode != "RGB":
+                im = im.convert("RGB")
+            im.thumbnail((IMAGE_EDGE, IMAGE_EDGE))
+            for quality in (85, 75, 65, 50):
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=quality, optimize=True, progressive=True)
+                if buf.tell() <= MAX_IMAGE:
+                    break
+    except Exception as e:  # noqa: BLE001 - HEIC without a decoder, a broken file
+        raise ValueError(str(e)) from e
+    base = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", filename or "photo") or "photo"
+    return buf.getvalue(), "image/jpeg", f"{base}.jpg"
+
+
+async def waha_send_media(
+    cfg: Config,
+    chat_id: str,
+    data: bytes,
+    mime: str,
+    filename: str,
+    caption: str = "",
+    reply_to: str = "",
+    kind: str = "",
+) -> tuple[str, str]:
+    """Send a photo (sendImage), a video (sendVideo; converted by WAHA unless it is an MP4)
+    or any other file (sendFile). Returns (message id, kind sent)."""
+    kind = kind or media_kind(mime)
+    path = {"image": "/api/sendImage", "video": "/api/sendVideo"}.get(kind, "/api/sendFile")
+    body: dict[str, Any] = {
+        "session": cfg.session,
+        "chatId": waha_chat_id(chat_id),
+        "file": {
+            "mimetype": mime or "application/octet-stream",
+            "filename": filename[:200] or "file",
+            "data": base64.b64encode(data).decode(),
+        },
+        "caption": (caption[:1000] + MARK) if caption else MARK,
+    }
+    if kind == "video":
+        body["convert"] = (mime or "").split(";")[0].lower() != "video/mp4"
+        body["asNote"] = False
+    if reply_to:
+        body["reply_to"] = reply_to
+    headers = {"X-Api-Key": cfg.api_key} if cfg.api_key else {}
+    async with _client(timeout=300) as c:  # an upload (and a video conversion) takes a while
+        r = await c.post(cfg.base_url.rstrip("/") + path, json=body, headers=headers)
+    if r.status_code >= 400:
+        raise WhatsAppError(f"WAHA answered {r.status_code}: {r.text[:200]}", r.status_code)
+    out = r.json() if r.content and "json" in r.headers.get("content-type", "") else {}
+    mid = (out or {}).get("id", "") if isinstance(out, dict) else ""
+    return str(mid.get("_serialized", "") if isinstance(mid, dict) else mid), kind
 
 
 async def waha_send(
@@ -728,23 +1042,7 @@ async def waha_send_file(
     reply_to: str = "",
 ) -> str:
     """My Agentic: send a document (a PDF, a spreadsheet...) into a chat as a WhatsApp file."""
-    body: dict[str, Any] = {
-        "session": cfg.session,
-        "chatId": waha_chat_id(chat_id),
-        "file": {
-            "mimetype": mime or "application/octet-stream",
-            "filename": filename[:200] or "file",
-            "data": base64.b64encode(data).decode(),
-        },
-        "caption": (caption[:1000] + MARK) if caption else MARK,
-    }
-    if reply_to:
-        body["reply_to"] = reply_to
-    headers = {"X-Api-Key": cfg.api_key} if cfg.api_key else {}
-    async with _client(timeout=120) as c:  # a large file takes a while to upload
-        r = await c.post(cfg.base_url.rstrip("/") + "/api/sendFile", json=body, headers=headers)
-    if r.status_code >= 400:
-        raise WhatsAppError(f"WAHA answered {r.status_code}: {r.text[:200]}", r.status_code)
-    data_out = r.json() if r.content and "json" in r.headers.get("content-type", "") else {}
-    mid = (data_out or {}).get("id", "")
-    return str(mid.get("_serialized", "") if isinstance(mid, dict) else mid)
+    mid, _ = await waha_send_media(
+        cfg, chat_id, data, mime, filename, caption, reply_to, kind="document"
+    )
+    return mid

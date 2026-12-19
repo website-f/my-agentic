@@ -77,6 +77,8 @@ MULTIPART_PATHS: set[str] = set()
 WEBHOOK_PREFIX = "/api/whatsapp/hook/"
 # P31: a PC posts file bytes here with its bearer token (never a session cookie).
 RAW_UPLOAD_PREFIXES: tuple[str, ...] = ("/api/devices/uploads/",)
+# My Agentic: a photo, video or file sent from the WhatsApp page (/api/wa/chats/{chat}/media).
+WA_MEDIA = ("/api/wa/chats/", "/media")
 # P31: a PC authenticates with its link code or bearer token, not a session, so a stray
 # cookie never asks it for a CSRF token.
 DEVICE_PATHS = ("/api/devices/claim", "/api/devices/uploads/", "/api/devices/self/")
@@ -127,7 +129,11 @@ async def csrf_guard(request: Request, call_next):
     ):
         ctype = request.headers.get("content-type", "")
         raw_ok = (
-            (path in RAW_UPLOAD_PATHS or path.startswith(RAW_UPLOAD_PREFIXES))
+            (
+                path in RAW_UPLOAD_PATHS
+                or path.startswith(RAW_UPLOAD_PREFIXES)
+                or (path.startswith(WA_MEDIA[0]) and path.endswith(WA_MEDIA[1]))
+            )
             and request.method == "POST"
             and ctype.startswith("application/octet-stream")
         ) or (

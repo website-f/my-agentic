@@ -20,7 +20,7 @@ from temporalio.client import (
 from temporalio.worker import Worker
 
 from ..brain import embed
-from ..channels import poller
+from ..channels import poller, wa_watch
 from ..core.config import settings
 from ..pulse import watch as pulse_watch
 from .activities import pong
@@ -297,10 +297,12 @@ async def main() -> None:
         beat = asyncio.create_task(_heartbeat(stop))
         telegram = asyncio.create_task(poller.run(stop))
         pulse = asyncio.create_task(pulse_watch.run(stop))  # My Agentic: Grey Pulse PDFs
+        wa = asyncio.create_task(wa_watch.run(stop))  # My Agentic: WhatsApp session health
         await stop.wait()
         beat.cancel()
         telegram.cancel()
         pulse.cancel()
+        wa.cancel()
 
 
 async def _heartbeat(stop: asyncio.Event) -> None:

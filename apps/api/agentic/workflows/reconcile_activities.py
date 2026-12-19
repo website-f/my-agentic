@@ -33,11 +33,10 @@ async def liveness_reconcile() -> dict[str, int]:
     except Exception:  # noqa: BLE001
         activity.logger.warning("day reports failed", exc_info=True)
     try:  # P115: WhatsApp (WAHA) sessions that dropped are restarted, or a person is told
+        # (My Agentic: the worker also looks every minute; the lock keeps it to one look)
         from ..channels import wa_watch
-        from ..core.db import SessionLocal
 
-        async with SessionLocal() as db:
-            out.update(await wa_watch.watch(db))
+        out.update(await wa_watch.tick())
     except Exception:  # noqa: BLE001
         activity.logger.warning("WhatsApp watchdog failed", exc_info=True)
     try:  # P53: company backup of the folders staff computers share

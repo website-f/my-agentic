@@ -2064,3 +2064,8 @@ MS.update({k: v for k, v in MS_NOTIFY.items() if k not in MS})
 from .ms_mine import MS_MINE  # noqa: E402
 
 MS.update({k: v for k, v in MS_MINE.items() if k not in MS})
+
+# My Agentic: WhatsApp page media and the session watchdog (i18n/ms_wa_page.py).
+from .ms_wa_page import MS_WA_PAGE  # noqa: E402
+
+MS.update({k: v for k, v in MS_WA_PAGE.items() if k not in MS})

@@ -1,6 +1,7 @@
 """WhatsApp channel (P16): connect the office number (WAHA or Meta Cloud API), watch its
 status and login QR, send a test, and receive messages through signed webhooks."""
 
+import contextlib
 import json
 import logging
 import secrets
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...channels import deliver, wa_bot, whatsapp
+from ...channels import deliver, wa_bot, wa_watch, whatsapp
 from ...core import crypto
 from ...core.config import settings
 from ...core.db import SessionLocal, get_db
@@ -21,6 +22,7 @@ from ...core.ids import new_id
 from ...core.security import can
 from ...i18n import tr
 from ...models import Channel, ChannelLink
+from ...services import audit
 from ...workflows import whatsapp_workflows
 from ..deps import Principal, api_error, require
 
@@ -120,7 +122,10 @@ async def _status(ch: Channel, cfg: whatsapp.Config, with_qr: bool = True) -> di
             out["number"] = (me.get("id") or "").split("@")[0] or None
             out["display"] = me.get("pushName")
             if with_qr and st["status"] == "SCAN_QR_CODE":
-                out["qr"] = await whatsapp.waha_qr(cfg)
+                try:  # the code can be between two refreshes: the next poll gets it
+                    out["qr"] = await whatsapp.waha_qr(cfg)
+                except whatsapp.WhatsAppError:
+                    out["qr"] = None
         else:
             info = await whatsapp.meta_check(cfg)
             out["status"] = "WORKING"
@@ -241,7 +246,107 @@ async def whatsapp_status(
             out["template"] = cfg.template
         else:
             out["base_url"], out["session"] = cfg.base_url, cfg.session
+            out["gateway"] = await gateway_info(cfg) if st["status"] != "UNREACHABLE" else None
+            out["watch"] = wa_watch.summary(ch.state)
     return out
+
+
+async def gateway_info(cfg: whatsapp.Config) -> dict[str, Any] | None:
+    """My Agentic: the WAHA version, and whether it is old enough to start failing."""
+    v = await whatsapp.waha_version(cfg)
+    if not v:
+        return None
+    age = whatsapp.version_age_months(v["version"])
+    return {**v, "age_months": age, "outdated": age is not None and age >= whatsapp.OUTDATED_MONTHS}
+
+
+def _fresh_watch(ch: Channel, status_now: str, *, scanning: bool) -> None:
+    """A person acted on the session: the watchdog starts counting again (no stale notice).
+    `scanning`: a new QR is on its way, so its SCAN_QR_CODE is not a logout."""
+    import time
+
+    state = {
+        k: v
+        for k, v in (ch.state or {}).items()
+        if k not in ("w_tries", "w_next", "w_recent", "w_told", "needs_scan", "restarts")
+    }
+    state.update(w_status=status_now, w_since=time.time())
+    if scanning:
+        state["w_was_working"] = False
+    ch.state = state
+
+
+async def _session_out(db: AsyncSession, ch: Channel, cfg: whatsapp.Config) -> dict[str, Any]:
+    out = await _status(ch, cfg)
+    if out["status"] != "UNREACHABLE":
+        ch.state = {
+            **(ch.state or {}),
+            "status": out["status"],
+            "checked_at": datetime.now(UTC).isoformat(),
+            **({"number": out["number"]} if out.get("number") else {}),
+        }
+    await db.commit()
+    return out
+
+
+@router.post("/channels/{channel_id}/whatsapp/restart")
+async def whatsapp_restart(
+    channel_id: str,
+    principal: Principal = Depends(require("channels.manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """My Agentic: restart the session on its current login (no new QR). Answers at once;
+    the page polls the status while it comes back."""
+    ch = await _wa_channel(db, principal, channel_id)
+    cfg = _cfg(ch)
+    if cfg.provider != "waha":
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST, "not_waha", "Only WAHA sessions are started here."
+        )
+    try:
+        now = (await whatsapp.waha_status(cfg))["status"]
+        if now == "MISSING":
+            await whatsapp.waha_start(cfg, waha_hook(ch.id), recover=False)
+        elif now == "STARTING":
+            await whatsapp.waha_kick(cfg)
+        else:
+            try:
+                await whatsapp.waha_restart(cfg)
+            except whatsapp.WhatsAppError:
+                await whatsapp.waha_kick(cfg)
+    except Exception as e:  # noqa: BLE001
+        raise api_error(status.HTTP_502_BAD_GATEWAY, "waha_failed", f"WAHA: {e}"[:300]) from e
+    _fresh_watch(ch, "STARTING", scanning=False)
+    await audit.record(
+        db, principal.workspace_id, principal.actor, "whatsapp.session_restarted", target=ch.id
+    )
+    return await _session_out(db, ch, cfg)
+
+
+@router.post("/channels/{channel_id}/whatsapp/reconnect")
+async def whatsapp_reconnect(
+    channel_id: str,
+    principal: Principal = Depends(require("channels.manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """My Agentic: drop the login and start fresh: a new QR code for the phone to scan."""
+    ch = await _wa_channel(db, principal, channel_id)
+    cfg = _cfg(ch)
+    if cfg.provider != "waha":
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST, "not_waha", "Only WAHA sessions are started here."
+        )
+    try:
+        with contextlib.suppress(whatsapp.WhatsAppError):
+            await whatsapp.waha_logout(cfg)
+        await whatsapp.waha_start(cfg, waha_hook(ch.id), recover=False)
+    except Exception as e:  # noqa: BLE001
+        raise api_error(status.HTTP_502_BAD_GATEWAY, "waha_failed", f"WAHA: {e}"[:300]) from e
+    _fresh_watch(ch, "STARTING", scanning=True)
+    await audit.record(
+        db, principal.workspace_id, principal.actor, "whatsapp.session_reconnected", target=ch.id
+    )
+    return await _session_out(db, ch, cfg)
 
 
 @router.post("/channels/{channel_id}/whatsapp/start")
@@ -263,10 +368,10 @@ async def whatsapp_start(
     out = await _status(ch, cfg)
     # P115: a FAILED session was recovered; `rescan` = its login was dead, scan the new QR.
     out["rescan"] = bool(started.get("rescan"))
+    _fresh_watch(ch, out["status"], scanning=out["rescan"])
     if out["status"] == "WORKING":
         ch.state = {**(ch.state or {}), "status": "WORKING", "restarts": 0}
-        ch.state.pop("needs_scan", None)
-        await db.commit()
+    await db.commit()
     return out
 
 
