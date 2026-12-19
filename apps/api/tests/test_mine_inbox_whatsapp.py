@@ -294,16 +294,15 @@ async def _wa_setup(client) -> tuple[str, str]:
         return ch.id, owner.user_id
 
 
-async def test_a_stranger_mentioning_the_number_gets_silence_unless_the_chat_allows_everyone(client, monkeypatch):
+async def test_a_stranger_gets_silence_even_where_the_chat_allows_everyone(client, monkeypatch):
+    """Fitri, 19 Dec 2026: this number is also her own chat with people; only the access list
+    is answered."""
     ch_id, _ = await _wa_setup(client)
     asked: list[list[dict]] = []
 
-    class Reply:
-        content = "Fitri will get back to you soon."
-
     async def fake_chat_first(db, ws, groups, messages, **kw):
         asked.append(messages)
-        return Reply()
+        raise AssertionError("no AI call for a stranger")
 
     monkeypatch.setattr(wa_bot.gateway, "chat_first", fake_chat_first)
 
@@ -316,8 +315,6 @@ async def test_a_stranger_mentioning_the_number_gets_silence_unless_the_chat_all
     async with SessionLocal() as db:
         ch = await db.get(Channel, ch_id)
         await wa_bot.handle(db, ch, msg)
-    assert asked == []  # default rule "me": strangers get nothing
-
     async with SessionLocal() as db:
         db.add(WaChatRule(channel_id=ch_id, chat_id="120363000@g.us", mode="everyone", name="Family"))
         await db.commit()
@@ -325,15 +322,26 @@ async def test_a_stranger_mentioning_the_number_gets_silence_unless_the_chat_all
     async with SessionLocal() as db:
         ch = await db.get(Channel, ch_id)
         await wa_bot.handle(db, ch, msg)
-    assert len(asked) == 1
-    system = asked[0][0]["content"]
-    assert "NOT" in system and "no access" in system  # a guest: no tools, no private data
-    assert "<<<" in asked[0][1]["content"]  # their words are fenced
+    assert asked == []
     async with SessionLocal() as db:
-        d = await db.scalar(select(Delivery).where(Delivery.channel == "whatsapp"))
-    assert d.target == f"{ch_id}:120363000@g.us"  # answered in the group
-    assert d.payload["reply_to"] == "second"  # quoting the ask
-    assert "Fitri will get back" in d.payload["text"]
+        assert await db.scalar(select(Delivery).where(Delivery.channel == "whatsapp")) is None
+
+
+async def test_an_eight_letter_word_from_a_contact_is_not_treated_as_a_link_code(client, monkeypatch):
+    """A contact writing "HAHAHAHA" used to get "That code is wrong or expired..."."""
+    ch_id, _ = await _wa_setup(client)
+
+    async def no_send(db, did):
+        return None
+
+    monkeypatch.setattr(deliver, "deliver", no_send)
+    async with SessionLocal() as db:
+        ch = await db.get(Channel, ch_id)
+        for i, word in enumerate(("HAHAHAHA", "/link ABCDEFGH", "baguslah")):
+            msg = whatsapp.Inbound(sender="60177778888@c.us", text=word, name="Ali", message_id=f"w{i}")
+            await wa_bot.handle(db, ch, msg)
+    async with SessionLocal() as db:
+        assert await db.scalar(select(Delivery).where(Delivery.channel == "whatsapp")) is None
 
 
 async def test_off_rule_keeps_the_ai_quiet_and_the_page_saves_rules(client, monkeypatch):

@@ -872,7 +872,13 @@ async def _handle(db: AsyncSession, ch: Channel, msg: Inbound, link: ChannelLink
     key = msg.message_id or f"{msg.sender}:{datetime.now(UTC).timestamp():.0f}"
     where = msg.chat or msg.sender  # My Agentic: a group's answer goes to the group
     quote = msg.message_id if msg.group else ""
-    if not msg.group and (m := CODE.match(msg.text.strip().upper())):
+    # A link code only when one was really made (dashboard): this number also chats with
+    # people, and an ordinary 8-letter message ("HAHAHAHA") must never get an error reply.
+    if (
+        not msg.group
+        and (m := CODE.match(msg.text.strip().upper()))
+        and await valkey().exists(f"tglink:{m.group(1)}")
+    ):
         await _reply(db, ch, msg.sender, await _link(db, ch, m.group(1), msg), key)
         return
     rule = await _rule(db, ch, where)
@@ -880,15 +886,14 @@ async def _handle(db: AsyncSession, ch: Channel, msg: Inbound, link: ChannelLink
         return
     member: WaMember | None = None
     if link is None:
-        # Not the owner. My Agentic: someone the owner gave access (the WhatsApp page) is served
-        # within their level and limits; anyone else only where the AI answers everyone (groups:
-        # only when the number is mentioned, which parse_waha already checked). Else silence.
+        # Not the owner. My Agentic: only someone the owner put on the access list (the
+        # WhatsApp page, "People with access") is answered, within their level and limits.
+        # Fitri, 19 Dec 2026: this number is also her own chat with people, so anyone else gets
+        # silence, even in a chat set to "everyone" (groups: only when mentioned, as before).
         member = await _member_of(db, ch, msg)
         if member is not None and not _member_allowed(member, where):
             member = None
         if member is None:
-            if rule is not None and rule.mode == "everyone":
-                await _guest(db, ch, msg, rule, where, key, quote)
             return
         if await _over_limit(db, ch, member, where, key, quote):
             return
