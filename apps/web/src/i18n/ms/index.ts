@@ -59,6 +59,7 @@ import { SINGLE_USER } from "./single-user";
 import { CLAUDE_BRIDGE } from "./claude-bridge";
 import { MAIL_ACCOUNTS } from "./mail-accounts";
 import { SKILLS_ZIP } from "./skills-zip";
+import { WHATSAPP_UI } from "./whatsapp-ui";
 import { TABLES } from "./tables";
 import { TEAM } from "./team";
 import { ROLES_P98 } from "./roles-p98";
@@ -171,4 +172,5 @@ export const MS: Record<string, string> = {
   ...CLAUDE_BRIDGE,
   ...MAIL_ACCOUNTS,
   ...SKILLS_ZIP,
+  ...WHATSAPP_UI,
 };

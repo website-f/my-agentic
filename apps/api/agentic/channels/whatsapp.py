@@ -661,11 +661,15 @@ def chat_row(c: dict[str, Any]) -> dict[str, Any]:
         "group": cid.endswith("@g.us"),
         "picture": c.get("picture"),
         "unread": int(raw.get("unreadCount") or c.get("unreadCount") or 0),
+        "pinned": bool(raw.get("pinned") or c.get("pinned")),
         "last": {
             "text": _clean(str(last.get("body") or ""))[:200],
             "from_me": bool(last.get("fromMe")),
             "at": _ts(last.get("timestamp") or raw.get("conversationTimestamp")),
             "media": bool(last.get("hasMedia")),
+            # My Agentic: what the chat list shows (ticks, "Photo", "Voice message"...)
+            "ack": last.get("ackName") or last.get("ack"),
+            "kind": ((media_info(last) or {}).get("kind")) if isinstance(last, dict) else None,
         }
         if last or raw
         else None,

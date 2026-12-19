@@ -26,7 +26,7 @@ export const useAiFab = create<{ open: boolean; setOpen: (open: boolean) => void
 }));
 
 /** Pages that already are a chat with the AI: no button on top of them. */
-const NOT_ON = ["/chat", "/assistants"];
+const NOT_ON = ["/chat", "/assistants", "/whatsapp"]; // WhatsApp: it would cover Send
 
 export function AiFab() {
   const t = useT();

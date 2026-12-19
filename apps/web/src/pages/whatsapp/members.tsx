@@ -71,7 +71,7 @@ export function MembersButton({ className }: { className?: string }) {
   );
 }
 
-function MembersSheet({ onClose }: { onClose: () => void }) {
+export function MembersSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const { data, isLoading, error } = useQuery(membersQuery);

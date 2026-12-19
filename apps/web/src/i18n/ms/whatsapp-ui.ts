@@ -1,0 +1,85 @@
+/** My Agentic (19 Dec 2026): the WhatsApp page made to feel like WhatsApp (chat list, bubbles,
+ * photos, videos, files, the composer and its attach menu) and the session's connect flow. */
+export const WHATSAPP_UI: Record<string, string> = {
+  // bubbles
+  "Not sent": "Tidak dihantar",
+  "Sending": "Menghantar",
+  "Read": "Dibaca",
+  "Delivered": "Diterima",
+  "Sticker": "Pelekat",
+  "Play video": "Main video",
+  "Open photo": "Buka foto",
+  "Photo not available": "Foto tidak tersedia",
+  "Voice message": "Mesej suara",
+  "Audio": "Audio",
+  "Location": "Lokasi",
+  "Open in Maps": "Buka dalam Peta",
+  "Show less": "Tunjuk kurang",
+  "Read more": "Baca lagi",
+  // chat info
+  "Chat info": "Maklumat sembang",
+  "The AI stays quiet in this chat, even for you.": "AI berdiam dalam sembang ini, walaupun untuk anda.",
+  "Your AI answers only you and the people on your access list (within their level and limits). Everyone else in this chat gets no answer: you chat with them yourself.":
+    "AI anda hanya menjawab anda dan orang dalam senarai akses anda (mengikut tahap dan had mereka). Orang lain dalam sembang ini tidak dijawab: anda sendiri yang bersembang dengan mereka.",
+  "In groups it answers only when your number is @mentioned or someone replies to it.": "Dalam kumpulan, ia hanya menjawab apabila nombor anda di-@sebut atau seseorang membalas mesejnya.",
+  // chat list
+  "Photo": "Foto",
+  "AI off in this chat": "AI dimatikan dalam sembang ini",
+  "unread": "belum dibaca",
+  "The WhatsApp gateway is out of date. Tap to see how to update it.": "Get laluan WhatsApp sudah lapuk. Ketik untuk lihat cara mengemas kininya.",
+  "WhatsApp had trouble connecting. Tap for details.": "WhatsApp menghadapi masalah bersambung. Ketik untuk butiran.",
+  "Not connected. Tap to reconnect.": "Tidak bersambung. Ketik untuk sambung semula.",
+  // composer
+  "{name} is too large to send on WhatsApp (up to {mb} MB).": "{name} terlalu besar untuk dihantar di WhatsApp (sehingga {mb} MB).",
+  "Attach": "Lampirkan",
+  "Photos & videos": "Foto & video",
+  "Camera": "Kamera",
+  "Draft reply with AI (type what you want to say first, if you like)": "Draf balasan dengan AI (taip dahulu apa yang anda mahu katakan, jika mahu)",
+  "{n} files sent.": "{n} fail dihantar.",
+  "Send to {name}": "Hantar kepada {name}",
+  "Add a caption": "Tambah kapsyen",
+  "Caption": "Kapsyen",
+  "Sending {i} of {n}…": "Menghantar {i} daripada {n}…",
+  // conversation
+  "That message is further up. Scroll up to load it.": "Mesej itu lebih ke atas. Tatal ke atas untuk memuatkannya.",
+  "AI off": "AI dimatikan",
+  "Chat info for {name}": "Maklumat sembang untuk {name}",
+  "Chat info and AI": "Maklumat sembang dan AI",
+  "Loading older messages": "Memuatkan mesej lama",
+  "Start of the messages on this device": "Permulaan mesej pada peranti ini",
+  "{n} new messages, go to the newest": "{n} mesej baharu, pergi ke yang terbaharu",
+  "Go to the newest message": "Pergi ke mesej terbaharu",
+  "Drop files to send them": "Lepaskan fail untuk menghantarnya",
+  // page
+  "Pick a chat. Send messages, photos, videos and files from here; your AI answers only you and the people on your access list.":
+    "Pilih sembang. Hantar mesej, foto, video dan fail dari sini; AI anda hanya menjawab anda dan orang dalam senarai akses anda.",
+  "Messages come and go through your own WhatsApp gateway.": "Mesej keluar masuk melalui get laluan WhatsApp anda sendiri.",
+  "Loading the chats…": "Memuatkan sembang…",
+  // session
+  "Restarting the session…": "Memulakan semula sesi…",
+  "A new QR code is on its way. Scan it with the phone.": "Kod QR baharu sedang disediakan. Imbas dengan telefon.",
+  "Your number's connection to this app.": "Sambungan nombor anda kepada aplikasi ini.",
+  "This usually takes a few seconds. The code to scan appears here.": "Biasanya ini mengambil beberapa saat. Kod untuk diimbas akan muncul di sini.",
+  "Still starting ({s} s). If it hangs, it is restarted by itself.": "Masih bermula ({s} s). Jika tersangkut, ia dimulakan semula dengan sendirinya.",
+  "It is taking long ({s} s). Press Restart session, or update the gateway if this keeps happening.":
+    "Ia mengambil masa lama ({s} s). Tekan Mulakan semula sesi, atau kemas kini get laluan jika ini berulang.",
+  "WhatsApp login code": "Kod log masuk WhatsApp",
+  "Scan with your phone": "Imbas dengan telefon anda",
+  "Open WhatsApp on the phone.": "Buka WhatsApp di telefon.",
+  "Tap Settings (or the three dots) > Linked devices > Link a device.": "Ketik Tetapan (atau tiga titik) > Peranti dipautkan > Pautkan peranti.",
+  "The phone is not linked yet. An owner or admin scans a code on this page to connect it.": "Telefon belum dipautkan. Pemilik atau admin mengimbas kod di halaman ini untuk menyambungkannya.",
+  "Trying again by itself (try {n}).": "Mencuba semula dengan sendirinya (cubaan {n}).",
+  "The WhatsApp gateway is out of date": "Get laluan WhatsApp sudah lapuk",
+  "WhatsApp keeps failing to connect": "WhatsApp asyik gagal bersambung",
+  "WhatsApp stops accepting old gateway versions. Update WAHA (pull the newest devlikeapro/waha image and restart it); the phone stays logged in. If WhatsApp logged the phone out, press Reconnect and scan the new code.":
+    "WhatsApp berhenti menerima versi get laluan yang lama. Kemas kini WAHA (tarik imej devlikeapro/waha terbaharu dan mulakan semula); telefon kekal log masuk. Jika WhatsApp telah mengeluarkan telefon, tekan Sambung semula dan imbas kod baharu.",
+  "Gateway: WAHA {version} ({engine})": "Get laluan: WAHA {version} ({engine})",
+  "{n} months old": "{n} bulan lama",
+  "Reconnect (new QR)": "Sambung semula (QR baharu)",
+  "Log out and show a new QR code?": "Log keluar dan tunjukkan kod QR baharu?",
+  "The phone's link to this app is removed. Nothing reaches the AI until the phone scans the new code (WhatsApp > Linked devices > Link a device). Your chats stay on the phone.":
+    "Pautan telefon kepada aplikasi ini dibuang. Tiada apa sampai kepada AI sehingga telefon mengimbas kod baharu (WhatsApp > Peranti dipautkan > Pautkan peranti). Sembang anda kekal di telefon.",
+  "Press Restart session. If WhatsApp logged the phone out, press Reconnect and scan the new code.":
+    "Tekan Mulakan semula sesi. Jika WhatsApp telah mengeluarkan telefon, tekan Sambung semula dan imbas kod baharu.",
+  "Press Restart session to start it again.": "Tekan Mulakan semula sesi untuk memulakannya semula.",
+};

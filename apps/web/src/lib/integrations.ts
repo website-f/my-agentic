@@ -60,6 +60,9 @@ export interface WhatsAppStatus {
   template?: string;
   base_url?: string;
   session?: string;
+  /** My Agentic: the WAHA version (an old one stops connecting) and the session watchdog. */
+  gateway?: { version: string; engine: string; tier: string; age_months: number | null; outdated: boolean } | null;
+  watch?: { tries: number; recent: number; told: "trouble" | "scan" | "unreachable" | null; needs_scan: boolean; next_at: string | null } | null;
 }
 
 export interface LinkCode {
@@ -103,9 +106,10 @@ export const whatsappStatusQuery = (id: string) =>
   queryOptions({
     queryKey: integrationKeys.whatsapp(id),
     queryFn: () => api<WhatsAppStatus>(`/api/channels/${id}/whatsapp`),
-    // WAHA rotates the QR every ~20s; poll while it is starting or waiting for a scan only.
+    // WAHA rotates the QR every ~20s; poll (every 2 s, so the code shows at once) while it is
+    // starting or waiting for a scan only.
     // (React Query pauses interval refetches while the tab is hidden.)
-    refetchInterval: (q) => (q.state.data && WA_WAITING.includes(q.state.data.status) ? 4_000 : false),
+    refetchInterval: (q) => (q.state.data && WA_WAITING.includes(q.state.data.status) ? 2_000 : false),
     refetchIntervalInBackground: false,
   });
 

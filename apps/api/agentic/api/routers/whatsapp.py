@@ -252,8 +252,14 @@ async def whatsapp_status(
 
 
 async def gateway_info(cfg: whatsapp.Config) -> dict[str, Any] | None:
-    """My Agentic: the WAHA version, and whether it is old enough to start failing."""
-    v = await whatsapp.waha_version(cfg)
+    """My Agentic: the WAHA version, and whether it is old enough to start failing. Never
+    holds up a status answer: a gateway slower than 3 s says nothing this time."""
+    import asyncio
+
+    try:
+        v = await asyncio.wait_for(whatsapp.waha_version(cfg), timeout=3)
+    except Exception:  # noqa: BLE001 - slow or down: unknown
+        v = None
     if not v:
         return None
     age = whatsapp.version_age_months(v["version"])

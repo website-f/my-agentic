@@ -1,7 +1,9 @@
 /** WhatsApp chats of the connected number (api/routers/wa_chats.py), and where the AI answers. */
 import { queryOptions } from "@tanstack/react-query";
 
-import { api } from "./api";
+import { t } from "@/i18n";
+
+import { ApiError, api, langHeader, readCookie } from "./api";
 
 export interface WaStatus {
   connected: boolean;
@@ -10,6 +12,28 @@ export interface WaStatus {
   me: { id: string; pushName: string } | null;
   /** Phone numbers linked to the owner (so the AI knows it is them). */
   links: { id: string; number: string }[];
+  /** The WAHA gateway version; an old one stops connecting (outdated: 3+ months old). */
+  gateway?: WaGateway | null;
+  /** The session watchdog: tries in a row, notice given, waiting for a scan. */
+  watch?: WaWatch | null;
+  /** May restart the session or show a new QR code (Channels). */
+  can_manage?: boolean;
+}
+
+export interface WaGateway {
+  version: string;
+  engine: string;
+  tier: string;
+  age_months: number | null;
+  outdated: boolean;
+}
+
+export interface WaWatch {
+  tries: number;
+  recent: number;
+  told: "trouble" | "scan" | "unreachable" | null;
+  needs_scan: boolean;
+  next_at: string | null;
 }
 
 /** Who the AI answers in a chat: nobody, only the owner, or everyone. */
@@ -21,8 +45,28 @@ export interface WaChat {
   group: boolean;
   picture: string | null;
   unread: number;
-  last: { text: string; from_me: boolean; at: string; media: boolean } | null;
+  pinned?: boolean;
+  last: { text: string; from_me: boolean; at: string; media: boolean; ack?: number | string | null; kind?: WaMediaKind | null } | null;
   ai: AiMode;
+}
+
+export type WaMediaKind = "image" | "video" | "audio" | "voice" | "document" | "sticker" | "location" | "contact";
+
+export interface WaMedia {
+  mimetype: string;
+  filename: string | null;
+  url?: string | null;
+  kind?: WaMediaKind;
+  size?: number | null;
+  seconds?: number | null;
+  width?: number | null;
+  height?: number | null;
+  pages?: number | null;
+  /** A tiny inline preview (data: URL), when WhatsApp sent one. */
+  thumb?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  error?: boolean;
 }
 
 export interface WaMessage {
@@ -32,9 +76,12 @@ export interface WaMessage {
   sender_name: string | null;
   text: string;
   at: string;
-  ack: number | null;
-  media: { mimetype: string; filename: string | null; url: string | null } | null;
-  reply_to: { id: string; text: string } | null;
+  /** Unix seconds (for loading older messages). */
+  ts?: number;
+  /** WAHA: 0 pending, 1 sent, 2 delivered, 3 read (or its name). */
+  ack: number | string | null;
+  media: WaMedia | null;
+  reply_to: { id: string; text: string; sender?: string } | null;
   /** Written by the AI. */
   ai: boolean;
 }
@@ -69,15 +116,67 @@ export const chatsQuery = (enabled: boolean) =>
     queryKey: waKeys.chats,
     queryFn: () => api<{ chats: WaChat[]; next: number | string | null }>("/api/wa/chats?limit=50&offset=0"),
     refetchInterval: 10_000,
+    retry: 1,
     enabled,
   });
 
 export const messagesQuery = (id: string) =>
   queryOptions({
     queryKey: waKeys.messages(id),
-    queryFn: () => api<{ messages: WaMessage[] }>(`/api/wa/chats/${cid(id)}/messages?limit=60`),
-    refetchInterval: 4000,
+    queryFn: () => api<{ messages: WaMessage[]; more?: boolean }>(`/api/wa/chats/${cid(id)}/messages?limit=60`),
+    refetchInterval: 3000,
   });
+
+/** Messages sent at or before `beforeTs` (unix seconds): the page above the oldest shown. */
+export const olderMessages = (id: string, beforeTs: number) =>
+  api<{ messages: WaMessage[]; more?: boolean }>(`/api/wa/chats/${cid(id)}/messages?limit=50&before=${beforeTs}`);
+
+/** A message's photo, video, voice note or file, through the API (WAHA is internal). */
+export const mediaUrl = (chatId: string, messageId: string, download = false) =>
+  `/api/wa/chats/${cid(chatId)}/messages/${cid(messageId)}/media${download ? "?download=true" : ""}`;
+
+/** Send a photo, video or file into a chat, with upload progress (0-1). */
+export function sendMedia(
+  chatId: string,
+  file: File,
+  opts: { caption?: string; replyTo?: string | null; name?: string },
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<{ id: string; kind: string }> {
+  const q = new URLSearchParams({ name: (opts.name || file.name || "file").slice(0, 200) });
+  if (opts.caption?.trim()) q.set("caption", opts.caption.trim().slice(0, 1000));
+  if (opts.replyTo) q.set("reply_to", opts.replyTo);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/wa/chats/${cid(chatId)}/media?${q}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.setRequestHeader("x-csrf-token", readCookie("agentic_csrf"));
+    xhr.setRequestHeader("x-file-type", file.type || "application/octet-stream");
+    for (const [k, v] of Object.entries(langHeader())) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      let data: { id: string; kind: string; code?: string; message?: string } | null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data);
+      else reject(new ApiError(xhr.status, data?.code ?? "http_error", data?.message ?? t("Upload failed ({status}).", { status: xhr.status })));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network", t("The upload was cut off. Check the connection and try again.")));
+    xhr.onabort = () => reject(new ApiError(0, "aborted", t("Upload cancelled.")));
+    signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(file);
+  });
+}
+
+/** Restart the session on its login (no new QR), or drop the login for a new QR code. */
+export const restartSession = (channelId: string) => api<Record<string, unknown>>(`/api/channels/${channelId}/whatsapp/restart`, "POST");
+export const reconnectSession = (channelId: string) => api<Record<string, unknown>>(`/api/channels/${channelId}/whatsapp/reconnect`, "POST");
 
 export const ruleQuery = (id: string) =>
   queryOptions({ queryKey: waKeys.rule(id), queryFn: () => api<WaRule>(`/api/wa/chats/${cid(id)}/rule`) });
