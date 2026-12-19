@@ -51,6 +51,12 @@ field's value, so neither the model nor the monitor ever sees it. A signed-in se
 be exported (cookies + local storage, only for the login's hosts) and handed back when a
 later task opens its context, so agents stay signed in like a person does (P21); the worker
 encrypts it, this service never stores it.
+
+My Agentic: a "script" action runs a skill's page script (the worker sends only scripts
+shipped in an installed skill, e.g. eperolehan-skills scripts/*.js) with JSON args on the
+current public page, on the script's own site when hosts are given, and returns its result.
+On a tender portal (FINAL_HOSTS) a submit/finish/sign button is refused even with approval
+unless the worker says the person asked for it in their own latest message (final_ok).
 """
 
 import asyncio
@@ -227,6 +233,7 @@ SERVER_ACTIONS = frozenset(
         "login_submit",
         "upload",
         "back",
+        "script",  # My Agentic: a skill's page script may click or post (one paced action)
     }
 )
 FIELD_ACTIONS = frozenset({"type", "select", "check"})  # P97: filling a form in
@@ -442,6 +449,90 @@ def searches(info: dict[str, Any]) -> bool:
         and 0 < len(label) <= 60
         and SEARCH_LABEL.search(label) is not None
     )
+
+
+# My Agentic: on a government tender portal the final buttons (submit the proposal, finish a
+# form, sign with the certificate) are pressed only when the person said so in their own
+# latest message (the worker sends final_ok then); an approval card alone is not enough.
+# "Simpan" (save as draft) stays an ordinary approved submit.
+FINAL_HOSTS = ["eperolehan.gov.my"]
+FINAL_LABEL = re.compile(
+    r"\b(serah|hantar|selesai|submit|tandatangan|tanda\s*tangan|sign(?!\s*-?\s*(?:in|out)\b))\b",
+    re.I,
+)
+
+
+def final_blocked(url: str, label: str, final_ok: bool) -> str | None:
+    """Why this click may not happen (None: it may)."""
+    if final_ok or not host_matches(url or "", FINAL_HOSTS):
+        return None
+    if not FINAL_LABEL.search(label or ""):
+        return None
+    return (
+        "FINAL_BLOCKED: this button submits, finishes or signs on ePerolehan. Only the person "
+        "presses it, or says so in their own latest message (e.g. 'serah sekarang'). Save as "
+        "draft (Simpan) instead and tell them it is ready for review."
+    )
+
+
+# My Agentic: a skill's page script (eperolehan-skills scripts/*.js), run in the page with its
+# args. The worker sends only scripts shipped in an installed skill, never the model's own code.
+SCRIPT_MAX_SECONDS = 90
+SCRIPT_RESULT_CHARS = 60_000
+
+
+def script_call(src: str) -> str:
+    """The page function that calls a skill script (a function expression, comments allowed
+    above it) with the args spread. Playwright runs it like its own evaluate code (no eval in
+    the page, so the site's content policy does not stop it)."""
+    body = src.strip().rstrip(";").strip()
+    return "async (args) => { const fn = (\n" + body + "\n); return await fn(...args); }"
+
+
+async def _do_script(s: "Session", body: "Act") -> dict[str, Any]:
+    """Run one skill page script in the session's page: on a public http(s) page, on the
+    script's own site when hosts are given. A navigation the script started is not an error
+    for the caller to fix: it says so, with where the page is now."""
+    page = s.page
+    src = body.script or ""
+    if not src.strip():
+        return {"error": "Give the script to run."}
+    u = urlparse(page.url or "")
+    if u.scheme not in ("http", "https") or not await host_ok(u.hostname):
+        return {"error": "Open the site's page first (scripts run only on public sites)."}
+    if body.hosts and not host_matches(page.url, body.hosts):
+        return {"error": f"This script is for {', '.join(body.hosts)}; the page is {u.hostname}."}
+    args = list(body.args or [])
+    limit = max(1.0, min(float(body.timeout or 60), SCRIPT_MAX_SECONDS))
+    out: dict[str, Any] = {"url": page.url}
+    try:
+        result = await asyncio.wait_for(page.evaluate(script_call(src), args), limit)
+    except TimeoutError:
+        out["error"] = f"The script did not finish in {int(limit)} s."
+    except Exception as e:  # noqa: BLE001 - the page's own error, or a navigation
+        msg = str(e).splitlines()[0][:300] if str(e) else e.__class__.__name__
+        if re.search(r"context was destroyed|navigat|Target closed|frame was detached", msg, re.I):
+            out["navigated"] = True
+            out["note"] = "The script started a navigation (the page changed): that is normal."
+        else:
+            out["error"] = f"The script failed: {msg}"
+    else:
+        try:
+            raw = json.dumps(result, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            raw = json.dumps(str(result), ensure_ascii=False)
+        if len(raw) > SCRIPT_RESULT_CHARS:
+            out["result"] = raw[:SCRIPT_RESULT_CHARS]
+            out["cut"] = True
+        else:
+            out["result"] = json.loads(raw)
+    with contextlib.suppress(Exception):
+        await page.wait_for_load_state("domcontentloaded", timeout=3000)
+    with contextlib.suppress(Exception):
+        out["url"] = page.url
+        out["title"] = await page.title()
+        out["frame"] = await _frame(page)
+    return out
 
 # Is this element a text field the agent types into, and is it already focused? Lets `click`
 # no-op on a field that is already focused and tell the agent the field is ready for `type`,
@@ -1086,6 +1177,11 @@ class Act(BaseModel):
     steps: list[dict[str, Any]] | None = Field(default=None, max_length=STEPS_MAX)
     expect: str | None = Field(default=None, max_length=300)
     again: bool = False
+    # My Agentic: `script` runs a skill's page script with `args` (timeout: its seconds);
+    # final_ok: the person asked for a final button on a tender portal (FINAL_HOSTS).
+    script: str | None = Field(default=None, max_length=200_000)
+    args: list[Any] | None = Field(default=None, max_length=10)
+    final_ok: bool = False
 
 
 class HoldIn(BaseModel):
@@ -1900,7 +1996,9 @@ async def _held_click(s: Session, ref: str, body: Act) -> dict[str, Any] | None:
     return None
 
 
-async def _do_click(page: Any, loc: Any, *, allow_submit: bool) -> dict[str, Any]:
+async def _do_click(
+    page: Any, loc: Any, *, allow_submit: bool, final_ok: bool = False
+) -> dict[str, Any]:
     """A click on a ref. Returns {} for an ordinary click, {"error": ...} when it would send a
     form without approval, or {"focused": True, "note": ...} when the target is a text field:
     the field is focused (one click, and only if it was not already) and the agent is told to
@@ -1909,6 +2007,8 @@ async def _do_click(page: Any, loc: Any, *, allow_submit: bool) -> dict[str, Any
     if info["submit"] and not allow_submit and not searches(info):
         what = "changes external data" if info.get("transaction") else "sends the form"
         return {"error": f"SUBMIT_NEEDS_APPROVAL: this control {what}. Use browser_submit."}
+    if why := final_blocked(page.url, str(info.get("label") or ""), final_ok):
+        return {"error": why}
     field = await loc.evaluate(FIELD_JS)
     if field.get("editable"):
         if not field.get("focused"):  # de-dupe: an already-focused field is left alone
@@ -2010,6 +2110,8 @@ async def _run_action(
             return {"url": page.url, "title": await page.title(), "links": links[:300]}
         elif body.action == "find":
             return await _do_find(s, body)
+        elif body.action == "script":
+            return await _do_script(s, body)
         elif body.action == "steps":
             return await _do_steps(s, sid, body)
         elif body.action == "wait":
@@ -2053,7 +2155,9 @@ async def _run_action(
             if box:
                 point = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
             if body.action == "click":
-                res = await _do_click(page, loc, allow_submit=body.allow_submit)
+                res = await _do_click(
+                    page, loc, allow_submit=body.allow_submit, final_ok=body.final_ok
+                )
                 if res.get("error"):
                     return {"error": res["error"]}
                 if res.get("note"):
@@ -2197,10 +2301,11 @@ async def _do_upload(s: Session, body: Act) -> tuple[str | None, dict[str, float
         )
     if not files:
         return "Give the files to upload.", None
-    ref = _target(body)
+    # My Agentic: or the choose-file button by role and name (the eP dialog's "Pilih").
+    ref, why = await _target_ref(s, body)
     loc = await _locate(page, ref) if ref else None
     if loc is None:
-        return _gone(ref), None
+        return (why if not ref and why else _gone(ref)), None
     box = await loc.bounding_box()
     point = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2} if box else None
     if await loc.evaluate("(el) => el.tagName === 'INPUT' && el.type === 'file'"):

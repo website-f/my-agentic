@@ -87,6 +87,12 @@ async def export_zip(
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{skill.name}/SKILL.md", skill_md)
         for rel, body in sorted(files.items()):
+            # My Agentic: a page script goes back out as the .js file it came from.
+            if rel.startswith(f"{fi.PAGE_SCRIPTS_DIR}/") and rel.endswith(fi.PAGE_SCRIPT_PAGE):
+                code = fi.page_script_code(body)
+                if code is not None:
+                    z.writestr(f"{skill.name}/{rel.removesuffix('.md')}", code)
+                    continue
             if not private:
                 kept = fi.private_text(rel, body)
                 if kept is None:

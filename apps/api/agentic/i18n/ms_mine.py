@@ -108,6 +108,9 @@ MS_MINE: dict[str, str] = {
     "Draft supplier RFQs": "Draf RFQ kepada pembekal",
     "Tender desk": "Meja tender",
     "Check a file is anonymous": "Semak fail tanpa nama",
+    "Run a skill's page script": "Jalankan skrip halaman kemahiran",
+    "Work on ePerolehan (read and move)": "Kerja di ePerolehan (baca dan bergerak)",
+    "Change an ePerolehan draft": "Ubah draf ePerolehan",
     "Only the owner can bring in a skill zip.": "Hanya pemilik boleh membawa masuk zip kemahiran.",
     "That file could not be read.": "Fail itu tidak dapat dibaca.",
 }

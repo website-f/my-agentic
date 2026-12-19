@@ -93,6 +93,9 @@ SKILL_GUIDES = {
         "7. Teaching, Seksyen A/B, scoring strategy, ePerolehan steps, LOA wording: load this "
         "skill's reference files (for a long one, use_skill(..., file=..., find='a few "
         "words')).\n"
+        "8. Filling the proposal on ePerolehan (in a task): eperolehan_flow(step='plan'), then "
+        "login, whoami, open, rows; eperolehan_fill for the Sedia notes and uploads (a person "
+        "approves each; saved as draft). The skill eperolehan-skills has the click path.\n"
         "Rules (the tools enforce them too): one tender, one bidding company (never a second "
         "bidder on the same QT: bid rigging); read the whole tender before sourcing; never "
         "invent facts, contacts, model specs, prices or end-of-support dates (say unknown, "
@@ -975,6 +978,10 @@ def checklist(a: dict[str, Any]) -> list[str]:
     out.append(
         "Company papers: TCC from MyTax (Patuh), bank statements / Borang CA if asked (the bank "
         "needs days), stamp, signatures by the person named on the MOF certificate."
+    )
+    out.append(
+        "ePerolehan: eperolehan_flow (login, whoami, open, rows), then eperolehan_fill for the "
+        "Sedia notes and uploads (a person approves each); save as draft only."
     )
     out.append(
         "Last: check everything against the agency's own Senarai Semak; in ePerolehan save as "

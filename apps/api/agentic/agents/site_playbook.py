@@ -78,7 +78,7 @@ BUILTIN: dict[str, str] = {
 host: eperolehan.gov.my
 kind: site-playbook
 source: public ePerolehan supplier manuals (eperolehan.gov.my/download-supplier), then runs
-rev: 2
+rev: 3
 ---
 # Site playbook: eperolehan.gov.my
 
@@ -125,6 +125,11 @@ Surat Akuan Pembida, Maklumat Umum. Rows: "Sedia", "Lihat", upload icon, "Tambah
 "<< Kembali", "Simpan", "Selesai"; fields "Maklumbalas", "Catatan", "Harga Seunit (RM)".
 The header shows "No. Cadangan" (PN...). Top: "Cetak Tawaran" downloads the offer summary
 PDF; "Serah" is the final submit (a person only).
+### Prepare the proposal with the flow tools
+With the skill eperolehan-skills installed (My Agentic): eperolehan_flow steps login, whoami,
+open (qt_id), documents, rows, sedia_open, sedia_status, price_form, handover; changes with
+eperolehan_fill (fill_sedia, upload, delete_upload), a person approves each. They follow the
+recorded click path and timings: use them instead of looking for buttons.
 ### Awards and status
 "Senarai Tugasan", then "Perihal" (Surat Setuju Terima). Status: Aplikasi Saya > Audit >
 "Carian Sebut Harga/Tender".
@@ -133,6 +138,9 @@ Aplikasi Saya > Pengurusan Pembekal: "Profil Pembekal", "Paparan Sijil Maya", "S
 Saya".
 
 ## Pitfalls
+- eP is down every Friday 10 pm to Saturday 6 am. One session per account: a sign-in
+  elsewhere drops this one and an unsaved Sedia is lost. Reload the proposal before each
+  download.
 - Closing time is usually 12:00 PM on the closing date: read it from the notice.
 - Search by the number, or by a short distinctive part of the title spelled exactly as
   printed (the search is strict about spelling and punctuation), not the whole title.

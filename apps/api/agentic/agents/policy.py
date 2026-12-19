@@ -38,7 +38,9 @@ MAX_ARGS_CHARS = 20_000
 # connection's own person (microsoft/approvals.py) and is posted only when they press Send,
 # like an Outlook draft. That keeps "nothing is sent until its person approves it" on any
 # autonomy, works in chat too, and no manager can approve a message sent as someone else.
-ALWAYS_ASK = frozenset({"browser_submit", "browser_upload", "pc_save_to_pc"})
+ALWAYS_ASK = frozenset(
+    {"browser_submit", "browser_upload", "pc_save_to_pc", "eperolehan_fill"}  # My Agentic: eP
+)
 # Tools whose approver is the person asking: when someone who could approve the agent's
 # requests asks for it directly in chat ("every Monday 9am send me the report"), that request
 # is the approval. Anywhere else (a task, an email the agent read) a person approves it,
