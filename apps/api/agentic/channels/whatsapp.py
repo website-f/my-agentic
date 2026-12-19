@@ -17,12 +17,15 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 GRAPH = "https://graph.facebook.com/v21.0"
 # Appended (invisibly) to everything we send through WAHA. When the office number is the
@@ -644,14 +647,34 @@ def message_row(m: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+OVERVIEW_WAIT = 6.0  # seconds the chats overview may take before the plain list is used
+OVERVIEW_REST = 600.0  # after a slow or failed overview, use the plain list for this long
+_overview_slow_until = 0.0
+
+
 async def waha_chats(cfg: Config, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
-    """The newest chats first (WAHA's chats overview; older WAHA: the plain chat list)."""
+    """The newest chats first: WAHA's chats overview (last message included), else the plain
+    chat list. 19 Dec 2026: on WAHA 2026.12 the overview hung for over a minute and the page's
+    chat list never loaded (502); it now gets OVERVIEW_WAIT seconds, and after a slow one the
+    plain list (0.3 s) is used for OVERVIEW_REST seconds."""
+    import time
+
+    global _overview_slow_until
     q = f"limit={max(1, min(limit, 100))}&offset={max(0, offset)}"
-    try:
-        rows = await _waha(cfg, "GET", f"/api/{cfg.session}/chats/overview?{q}")
-    except WhatsAppError as e:
-        if e.status not in (404, 405):
-            raise
+    rows: Any = None
+    if time.monotonic() >= _overview_slow_until:
+        try:
+            rows = await asyncio.wait_for(
+                _waha(cfg, "GET", f"/api/{cfg.session}/chats/overview?{q}"), OVERVIEW_WAIT
+            )
+        except (TimeoutError, httpx.HTTPError):
+            _overview_slow_until = time.monotonic() + OVERVIEW_REST
+            log.warning("WAHA chats overview too slow: using the plain chat list")
+        except WhatsAppError as e:
+            if e.status not in (404, 405) and e.status < 500:
+                raise
+            _overview_slow_until = time.monotonic() + OVERVIEW_REST
+    if rows is None:
         rows = await _waha(
             cfg,
             "GET",
