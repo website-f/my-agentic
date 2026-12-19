@@ -663,3 +663,27 @@ async def test_a_resignation_letter_has_the_standard_personal_layout(client, llm
 
 
 _ = (BytesParser, policy)
+
+
+async def test_a_hanging_chats_overview_falls_back_to_the_plain_list_and_is_skipped_after(monkeypatch):
+    """19 Dec 2026: WAHA 2026.12's chats overview hung over a minute; the page showed nothing."""
+    import asyncio
+
+    calls = []
+
+    async def fake_waha(cfg, method, path, body=None, raw=False):
+        calls.append(path)
+        if "/overview" in path:
+            await asyncio.sleep(5)
+        return [{"id": "60111@c.us", "name": "Ali", "lastMessage": {"body": "hi", "timestamp": 1765000000}}]
+
+    monkeypatch.setattr(whatsapp, "_waha", fake_waha)
+    monkeypatch.setattr(whatsapp, "OVERVIEW_WAIT", 0.05)
+    monkeypatch.setattr(whatsapp, "_overview_slow_until", 0.0)
+    cfg = whatsapp.Config(provider="waha", base_url="http://waha.fake", api_key="k", session="default")
+    rows = await whatsapp.waha_chats(cfg)
+    assert rows[0]["name"] == "Ali" and rows[0]["last"]["text"] == "hi"
+    assert "/overview" in calls[0] and "sortBy=conversationTimestamp" in calls[1]
+    calls.clear()
+    await whatsapp.waha_chats(cfg)
+    assert len(calls) == 1 and "/overview" not in calls[0]  # skipped while it is slow
