@@ -19,6 +19,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 DC=(docker compose -f docker-compose.yml -f docker-compose.vps.yml)
+# A server-only override (agentic-old since 6 Dec 2026: My Agentic's images are named
+# myagentic-moved/* there so they never overwrite the old office's tags; WAHA pinned).
+if [ -f docker-compose.moved.yml ]; then
+  DC+=(-f docker-compose.moved.yml)
+fi
 SKIP_BACKUP=false
 PULL=true
 for arg in "$@"; do
