@@ -1615,6 +1615,20 @@ from .tender_tools import TENDER_TOOLS  # noqa: E402
 
 TOOLS.update({t.name: t for t in TENDER_TOOLS})
 
+# My Agentic: ePerolehan the way Claude Code did it (eperolehan-skills page scripts, the click
+# path in steps, changes approved by a person): eperolehan_tools.py.
+from .eperolehan_tools import EP_TOOLS  # noqa: E402
+
+TOOLS.update({t.name: t for t in EP_TOOLS})
+# An agent that browses gets them at the same mode as its clicks and uploads.
+FOLLOWS.update(
+    {
+        "browser_run_script": "browser_click",
+        "eperolehan_flow": "browser_click",
+        "eperolehan_fill": "browser_upload",
+    }
+)
+
 # P41: the Recruiter drafts agent blueprints from its research.
 from .recruiter import DRAFT_BLUEPRINT  # noqa: E402
 

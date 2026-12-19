@@ -44,6 +44,16 @@ since the last import (or one of the same name made in the office) is not overwr
 without --force. --link <skill> links this skill to another (workspace settings
 "skill_links"): work that gets that skill is told to use this one too (eperolehan.attach),
 and ePerolehan work is given both (agents/skill_grant.match).
+
+My Agentic, page scripts and reviewed imports (eperolehan-skills):
+- scripts/*.js are page scripts a browser runs in a site's page (Claude Code ran them with
+  evaluate_script). They come in as supporting files scripts/<name>.js.md (the code in a js
+  fence, a line saying how it runs), so browser_run_script and the eperolehan flow tools run
+  the skill's own code in the task's browser, never on the server and never code the model
+  wrote. Other files in scripts/ (launch_edge.ps1) are listed in tools.md like tools/.
+- --reviewed: the operator read the folder. A "secret" finding that is only words about
+  passwords ("never store the eP password", a "Kata Laluan" field) is then a warning; a real
+  value (a key, "password: xyz", an IC or card number, a private key) still stops the import.
 """
 
 import argparse
@@ -74,6 +84,9 @@ TOOLS_DIR = "tools"
 TOOLS_PAGE = "tools.md"
 SKIP_DIRS = frozenset({"build", "check", "rev", "node_modules", "__pycache__", "edge-profile"})
 SCRIPT_SUFFIXES = (".py", ".js", ".mjs", ".ts", ".sh", ".ps1")
+PAGE_SCRIPTS_DIR = "scripts"  # My Agentic: browser page scripts (see the docstring)
+PAGE_SCRIPT_SUFFIX = ".js"
+PAGE_SCRIPT_PAGE = ".js.md"  # how a page script is stored (brain pages end in .md)
 
 
 class FolderImportError(ValueError):
@@ -113,7 +126,9 @@ def _description(raw: str) -> str:
     return text
 
 
-def office_notes(name: str, link: str | None, *, files: bool, tools: bool) -> str:
+def office_notes(
+    name: str, link: str | None, *, files: bool, tools: bool, page_scripts: bool = False
+) -> str:
     """The short section put in front of an imported skill's own instructions."""
     lines = ["## In this office"]
     if files:
@@ -121,7 +136,16 @@ def office_notes(name: str, link: str | None, *, files: bool, tools: bool) -> st
             f"- Its reference files load with use_skill(name='{name}', file='<file>'); "
             "use_skill lists them. Open one only when a step needs it."
         )
+    if page_scripts:
+        lines.append(
+            f"- Its page scripts (scripts/*.js) are here: a read-only one runs in your task's "
+            f"browser page with browser_run_script(skill='{name}', script='<name>', "
+            "args=[...]); the ones that click or fill run inside the flow tools below. Never "
+            "write or paste page code yourself."
+        )
     missing = "Scripts, worked examples and per-case folders it mentions are not in the office"
+    if page_scripts:
+        missing = "Other scripts and per-case folders it mentions are not in the office"
     lines.append(
         f"- {missing}: {TOOLS_PAGE} says what each script does, and a person runs it on their "
         "own computer."
@@ -157,10 +181,11 @@ def tool_guide(name: str) -> str:
     """Step-by-step use of the app's own tools for a known skill (e.g. the tender tools for
     tender-fulfillment), put in front of its instructions so a small model knows what to call."""
     from ..agents import tools  # first: it loads every tool module (tender_tools too)
+    from ..agents.eperolehan_tools import SKILL_GUIDES as EP_GUIDES
     from ..agents.tender_tools import SKILL_GUIDES
 
     assert tools.TOOLS
-    guide = SKILL_GUIDES.get(name, "").strip()
+    guide = {**SKILL_GUIDES, **EP_GUIDES}.get(name, "").strip()
     return f"## {GUIDE_HEADING}\n{guide}\n" if guide else ""
 
 
@@ -194,8 +219,19 @@ def fit(name: str, head: str, own: str) -> tuple[str, str | None]:
 
 
 def _script_line(path: Path) -> str:
-    """What a script says it does: the first line of its docstring (parsed, never run)."""
+    """What a script says it does: the first line of its docstring (parsed, never run); for
+    another kind of script, its first comment line."""
     if path.suffix != ".py":
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:2000]
+        except OSError:
+            return ""
+        for line in head.splitlines():
+            m = re.match(r"^\s*(?://|#)\s*(\S.*)$", line)
+            if m:
+                return " ".join(m.group(1).split())[:200]
+            if line.strip():
+                break
         return ""
     try:
         doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8", errors="replace")))
@@ -218,6 +254,35 @@ def _tools_page(name: str, scripts: list[tuple[str, int, str]]) -> str:
     )
 
 
+def page_script_file(name: str, rel: str, code: str) -> File:
+    """A page script as the supporting file it is stored as: scripts/<x>.js.md, its code in a
+    js fence (longer than any backtick run inside it) and one line on how it runs."""
+    stem = rel.rsplit("/", 1)[-1].removesuffix(PAGE_SCRIPT_SUFFIX)
+    ticks = "`" * max(3, max((len(m) for m in re.findall(r"`+", code)), default=0) + 1)
+    text = (
+        f"# Page script {rel} (skill {name})\n\n"
+        "A page script: it runs in the browser's page on the site, never on the server. Run "
+        f"it with browser_run_script(skill='{name}', script='{stem}', args=[...]) when it only "
+        "reads the page; scripts that click or fill run only inside the flow tools.\n\n"
+        f"{ticks}js\n{code.rstrip()}\n{ticks}\n"
+    )
+    return File(f"{rel}.md", text)
+
+
+_FENCE_OPEN = re.compile(r"^(`{3,})js[ \t]*$", re.M)
+
+
+def page_script_code(text: str) -> str | None:
+    """The code of a stored page script (None: not one)."""
+    m = _FENCE_OPEN.search(text or "")
+    if m is None:
+        return None
+    end = re.compile(rf"^{m.group(1)}[ \t]*$", re.M).search(text, m.end())
+    if end is None:
+        return None
+    return text[m.end() + 1 : end.start()].rstrip("\n") + "\n"
+
+
 # Patterns a reference text trips by describing its subject ("leave without approval" in a
 # guide to attendance rules): reported for the operator, not a stop. Anything else the scan
 # finds (overriding the rules, moving secrets out, hidden characters) stops the import.
@@ -235,6 +300,42 @@ def _check_file(text: str) -> tuple[list[str], str | None]:
     if _SECRET.search(text):
         warnings.append("may hold a personal number, a card number or a password word")
     return warnings, None
+
+
+# My Agentic (--reviewed): what a real secret VALUE looks like, as opposed to words about one.
+_SECRET_VALUE = re.compile(
+    r"(sk-[A-Za-z0-9_-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY|\b\d{6}-\d{2}-\d{4}\b"
+    r"|\b(?:\d[ -]?){13,19}\b"
+    r"|\b(?:password|passwd|pwd|kata\s*laluan|api[_ -]?key|secret|token)\b[\"']?\s*[:=]\s*"
+    r"[\"'`]?(?![<{$*%(\[]|x{3}|\.\.\.)[^\s\"'`,;)]{4,})",
+    re.I,
+)
+
+
+def secret_values(text: str) -> list[str]:
+    """Real secret values in a text (a key, a password assignment, an IC or card number),
+    shown masked; words about passwords are not one."""
+    out = []
+    for m in _SECRET_VALUE.finditer(text or ""):
+        v = m.group(0)
+        out.append(v[:6] + "..." if len(v) > 6 else "...")
+    return out[:5]
+
+
+def relax_reviewed(findings: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """--reviewed: a "secret" block that is only words about passwords becomes a warning."""
+    if secret_values(text):
+        return findings
+    out = []
+    for f in findings:
+        if f["level"] == "block" and f["code"] == "secret":
+            f = {
+                "level": "warn",
+                "code": "secret_mention",
+                "message": "Mentions passwords or keys (no value found; the operator reviewed it).",
+            }
+        out.append(f)
+    return out
 
 
 def private_text(rel: str, text: str) -> str | None:
@@ -256,10 +357,15 @@ def private_text(rel: str, text: str) -> str | None:
 
 
 def read_folder(
-    src: Path, link: str | None = None, include: tuple[str, ...] = (), private: bool = False
+    src: Path,
+    link: str | None = None,
+    include: tuple[str, ...] = (),
+    private: bool = False,
+    reviewed: bool = False,
 ) -> Plan:
     """What would come in from this folder. Raises FolderImportError for a folder that is not a
-    skill or instructions that do not fit; nothing is written."""
+    skill or instructions that do not fit; nothing is written. reviewed: the operator read the
+    folder (relax_reviewed)."""
     from .scan import scan
     from .store import known_tools
 
@@ -279,6 +385,7 @@ def read_folder(
     files: list[File] = []
     skipped: list[tuple[str, str]] = []
     scripts: list[tuple[str, int, str]] = []
+    page_scripts = 0
     for path in sorted(src.rglob("*")):
         if not path.is_file():
             continue
@@ -288,6 +395,29 @@ def read_folder(
             continue
         if any(_skip_part(p) for p in parts[:-1]) or parts[-1].startswith("."):
             skipped.append((rel, "build, backup or hidden folder"))
+            continue
+        if parts[0] == PAGE_SCRIPTS_DIR and len(parts) > 1:
+            if path.suffix.lower() != PAGE_SCRIPT_SUFFIX:
+                if path.suffix.lower() in SCRIPT_SUFFIXES:
+                    scripts.append((rel, path.stat().st_size, _script_line(path)))
+                skipped.append((rel, "script: listed in tools.md, not brought in"))
+                continue
+            code = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+            if len(code) > MAX_PAGE_CHARS - 1_000:
+                skipped.append((rel, f"over {MAX_PAGE_CHARS:,} characters"))
+                continue
+            try:
+                normalize_path(f"skills/{name}/{rel}.md")
+            except PathError:
+                skipped.append((rel, "a name the office cannot store"))
+                continue
+            warnings, why = _check_file(code)
+            if why:
+                raise FolderImportError(f"{rel}: {why}. Fix the file first.")
+            page = page_script_file(name, rel, code)
+            page.warnings = warnings
+            files.append(page)
+            page_scripts += 1
             continue
         if parts[0] == TOOLS_DIR and len(parts) > 1:
             if parts[-1] in EXCLUDE_SCRIPTS:
@@ -326,7 +456,9 @@ def read_folder(
         files.append(File(TOOLS_PAGE, _tools_page(name, scripts)))
     guide = tool_guide(name)
     longer = len(guide) + len(own) + 1_000 > fmt.MAX_BODY
-    notes = office_notes(name, link, files=bool(files) or longer, tools=bool(scripts))
+    notes = office_notes(
+        name, link, files=bool(files) or longer, tools=bool(scripts), page_scripts=page_scripts > 0
+    )
     head = f"{notes}\n{guide}" if guide else notes
     body, rest = fit(name, head, own)
     if rest is not None:  # My Agentic: what does not fit is a supporting file, not refused
@@ -338,6 +470,9 @@ def read_folder(
             body = with_when  # only when it fits: the section is a nicety, the text is not
     fmt.check(name, description, body)
     findings = scan(body, description, known_tools())
+    if reviewed:
+        findings = relax_reviewed(findings, f"{description}\n{body}")
+    files.sort(key=lambda f: f.path)
     return Plan(name, description, body, files, skipped, findings, src.name)
 
 
@@ -568,6 +703,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also bring in company and supplier data (bidder profile, suppliers, lessons)",
     )
+    p.add_argument(
+        "--reviewed",
+        action="store_true",
+        help="you read the folder: words about passwords are a warning (real values still stop)",
+    )
     return p
 
 
@@ -586,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     src = Path(args.src)
     try:
-        plan = read_folder(src, args.link, tuple(args.include), args.private)
+        plan = read_folder(src, args.link, tuple(args.include), args.private, args.reviewed)
     except (FolderImportError, fmt.SkillFormatError) as e:
         print(f"Not imported: {e}", file=sys.stderr)
         return 1

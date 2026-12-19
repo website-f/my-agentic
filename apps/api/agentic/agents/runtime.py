@@ -417,6 +417,9 @@ SLOW_TOOLS = {
     "tender_analyze": 420,  # My Agentic: a whole tender document, part by part
     "tender_suppliers": 240,  # web research + the shortlist
     "tender_rfq_drafts": 120,  # one mailbox draft per supplier
+    "browser_run_script": 120,  # My Agentic: an eP page script may poll up to 90 s
+    "eperolehan_flow": 240,  # several paced eP pages (login, open, rows of two tabs)
+    "eperolehan_fill": 300,  # a Sedia fill + Simpan, or an upload of a large file
 }
 
 
@@ -453,6 +456,7 @@ def private_tools() -> frozenset[str]:
         | {"browser_login", "save_format", "work_in_background", "social_topic_report"}
         | set(CLAUDE_CODE_TOOLS)
         | {"tender_rfq_drafts", "tender_desk"}  # the owner's mailbox and background jobs
+        | {"browser_run_script", "eperolehan_flow", "eperolehan_fill"}  # the owner's eP logins
     )
 
 

@@ -661,3 +661,84 @@ async def test_a_second_click_waits_for_the_page_instead_of_clicking_again(monke
     s.last_click = {"ref": "e7", "url": s.page.url, "rev": 5, "changed": False}
     assert await service._held_click(s, "e7", service.Act(action="click", ref="e7")) is None
     assert await service._held_click(s, "e9", service.Act(action="click", ref="e9")) is None
+
+
+# ---------------------------------------------------------------- My Agentic: skill page scripts
+
+
+class ScriptPage(FakePage):
+    """A page whose evaluate records the call and answers like a script would."""
+
+    def __init__(self, url, answer=None, fail=None) -> None:
+        super().__init__(url)
+        self.calls: list[tuple[str, object]] = []
+        self.answer = answer
+        self.fail = fail
+
+    async def evaluate(self, js, arg=None):
+        self.calls.append((js, arg))
+        if self.fail:
+            raise self.fail
+        return self.answer
+
+    async def title(self):
+        return "eP"
+
+    async def screenshot(self, **_):
+        return b"jpeg"
+
+
+async def test_a_skill_script_runs_with_its_args_on_its_own_site(monkeypatch):
+    async def public(_host):
+        return True
+
+    monkeypatch.setattr(service, "host_ok", public)
+    s = _session(False)
+    s.page = ScriptPage("https://www.eperolehan.gov.my/web/epapp/x", answer={"ya": 3})
+    src = "// read only\n(kind, row) => ({kind, row});"
+    body = service.Act(
+        action="script", script=src, args=["tech", 2], hosts=["eperolehan.gov.my"], timeout=30
+    )
+    out = await service._do_script(s, body)
+    assert out["result"] == {"ya": 3} and "error" not in out
+    js, arg = s.page.calls[0]
+    assert arg == ["tech", 2] and "(kind, row) => ({kind, row})" in js and "eval" not in js
+    assert js.startswith("async (args)") and "...args" in js
+    # Another site: refused before anything runs.
+    s.page = ScriptPage("https://other.example/")
+    out = await service._do_script(s, body)
+    assert "is for eperolehan.gov.my" in out["error"] and not s.page.calls
+
+
+async def test_a_script_that_navigates_is_not_an_error(monkeypatch):
+    async def public(_host):
+        return True
+
+    monkeypatch.setattr(service, "host_ok", public)
+    s = _session(False)
+    s.page = ScriptPage(
+        "https://www.eperolehan.gov.my/a", fail=RuntimeError("Execution context was destroyed")
+    )
+    out = await service._do_script(s, service.Act(action="script", script="() => 1", args=[]))
+    assert out.get("navigated") and "error" not in out
+    s.page = ScriptPage("https://www.eperolehan.gov.my/a", fail=RuntimeError("x is not defined"))
+    out = await service._do_script(s, service.Act(action="script", script="() => x", args=[]))
+    assert "x is not defined" in out["error"]
+
+
+async def test_final_buttons_on_eperolehan_need_the_persons_own_word():
+    page = FakePage("https://www.eperolehan.gov.my/web/epapp/supplier-proposal?qtId=1")
+    for label in ("Serah", "Hantar Cadangan", "Selesai", "Tandatangan", "Sign"):
+        loc = FakeLocator(submit=True, transaction=True, label=label)
+        res = await service._do_click(page, loc, allow_submit=True)
+        assert "FINAL_BLOCKED" in res["error"] and loc.clicks == 0, label
+        res = await service._do_click(page, loc, allow_submit=True, final_ok=True)
+        assert "error" not in res and loc.clicks == 1, label
+    # Save as draft is an ordinary approved submit; other sites are not affected.
+    loc = FakeLocator(submit=True, transaction=True, label="Simpan")
+    assert "error" not in await service._do_click(page, loc, allow_submit=True)
+    loc = FakeLocator(submit=True, transaction=True, label="Sign in")
+    assert "error" not in await service._do_click(page, loc, allow_submit=True)
+    other = FakePage("https://portal.example/form")
+    loc = FakeLocator(submit=True, transaction=True, label="Serah")
+    assert "error" not in await service._do_click(other, loc, allow_submit=True)

@@ -538,7 +538,8 @@ async def _act(
     await valkey().expire(f"browser:act:{sid}", SESSION_TTL)
     await release_idle(ctx.db)  # P96: no database connection held while the page works
     try:
-        async with _client() as c:
+        # My Agentic: a skill page script may poll for up to 90 s (eperolehan_tools).
+        async with _client(SCRIPT_CLIENT_TIMEOUT if action == "script" else 60) as c:
             r = await c.post(f"/sessions/{sid}/act", json=payload)
             if r.status_code == 404:  # closed after being idle: start again
                 await valkey().delete(f"browser:task:{ctx.task.id}")
@@ -1384,9 +1385,31 @@ async def browser_steps(ctx: Any, args: dict[str, Any]) -> str:
 
 
 async def browser_submit(ctx: Any, args: dict[str, Any]) -> str:
+    from .eperolehan_tools import final_ok  # My Agentic: Serah/Hantar/Selesai on eP
+
     t = _target(args)
     return await _out(
-        await _act(ctx, "click", allow_submit=True, label=f"submit ({_label(t)})", **t)
+        await _act(
+            ctx,
+            "click",
+            allow_submit=True,
+            final_ok=await final_ok(ctx),
+            label=f"submit ({_label(t)})",
+            **t,
+        )
+    )
+
+
+SCRIPT_CLIENT_TIMEOUT = 120
+
+
+async def run_script(
+    ctx: Any, src: str, args: list[Any], *, hosts: list[str], timeout: float, label: str
+) -> dict[str, Any]:
+    """My Agentic: run a skill's page script in the task's page (eperolehan_tools decides
+    which scripts may run; this only carries one to the service). The result is data."""
+    return await _act(
+        ctx, "script", script=src, args=args, hosts=hosts, timeout=timeout, label=label
     )
 
 
