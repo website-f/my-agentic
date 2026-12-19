@@ -657,7 +657,9 @@ def chat_row(c: dict[str, Any]) -> dict[str, Any]:
     cid = str(c.get("id") or "")
     if isinstance(c.get("id"), dict):
         cid = str(c["id"].get("_serialized") or "")
-    raw = c.get("_chat") or {}
+    # The overview keeps the chat under _chat; the plain chat list (the fallback when the
+    # overview is slow) has conversationTimestamp and unreadCount on the row itself.
+    raw = c.get("_chat") or c
     return {
         "id": cid,
         "name": str(c.get("name") or raw.get("name") or cid.split("@")[0]),
