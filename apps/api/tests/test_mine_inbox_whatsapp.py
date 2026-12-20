@@ -665,25 +665,48 @@ async def test_a_resignation_letter_has_the_standard_personal_layout(client, llm
 _ = (BytesParser, policy)
 
 
-async def test_a_hanging_chats_overview_falls_back_to_the_plain_list_and_is_skipped_after(monkeypatch):
-    """19 Dec 2026: WAHA 2026.12's chats overview hung over a minute; the page showed nothing."""
-    import asyncio
-
+async def test_the_chat_list_has_saved_names_group_subjects_and_last_messages_without_the_overview(monkeypatch):
+    """20 Dec 2026: the overview hangs on one chat and the plain list has only numbers."""
     calls = []
 
     async def fake_waha(cfg, method, path, body=None, raw=False):
         calls.append(path)
-        if "/overview" in path:
-            await asyncio.sleep(5)
-        return [{"id": "60111@c.us", "name": "Ali", "lastMessage": {"body": "hi", "timestamp": 1765000000}}]
+        assert "/overview" not in path
+        if path.startswith("/api/default/chats?"):
+            return [
+                {"id": "60111000222@s.whatsapp.net", "conversationTimestamp": 1765000200},
+                {"id": "120363000@g.us", "conversationTimestamp": 1765000100},
+                {"id": "90254593781791@lid", "conversationTimestamp": 1765000050},
+                {"id": "60199999999@s.whatsapp.net", "conversationTimestamp": 1765000010},
+                {"id": "status@broadcast", "conversationTimestamp": 1765000300},
+                {"id": "0@s.whatsapp.net", "conversationTimestamp": 1},
+            ]
+        if path.startswith("/api/contacts/all"):
+            return [
+                {"id": "60111000222@c.us", "name": "Ali Saved", "pushname": "ali"},
+                {"id": "77@lid", "lid": "90254593781791@lid", "name": "@user", "pushname": "Siti"},
+            ]
+        if path.startswith("/api/default/groups"):
+            return {"120363000@g.us": {"id": "120363000@g.us", "subject": "Family"}}
+        if "/messages?limit=1" in path:
+            who = path.split("/chats/")[1].split("/")[0]
+            if who.startswith("60199999999"):
+                return [{"body": "hello", "fromMe": False, "timestamp": 1765000010, "_data": {"pushName": "Abu"}}]
+            return [{"body": f"last in {who}", "fromMe": True, "timestamp": 1765000000, "ack": 3}]
+        raise AssertionError(path)
 
     monkeypatch.setattr(whatsapp, "_waha", fake_waha)
-    monkeypatch.setattr(whatsapp, "OVERVIEW_WAIT", 0.05)
-    monkeypatch.setattr(whatsapp, "_overview_slow_until", 0.0)
+    whatsapp._names.clear()
+    whatsapp._groups.clear()
+    whatsapp._last.clear()
     cfg = whatsapp.Config(provider="waha", base_url="http://waha.fake", api_key="k", session="default")
     rows = await whatsapp.waha_chats(cfg)
-    assert rows[0]["name"] == "Ali" and rows[0]["last"]["text"] == "hi"
-    assert "/overview" in calls[0] and "sortBy=conversationTimestamp" in calls[1]
+    by = {r["id"]: r for r in rows}
+    assert list(by) == ["60111000222@c.us", "120363000@g.us", "90254593781791@lid", "60199999999@c.us"]
+    assert by["60111000222@c.us"]["name"] == "Ali Saved" and by["60111000222@c.us"]["last"]["text"].startswith("last in")
+    assert by["120363000@g.us"]["name"] == "Family" and by["120363000@g.us"]["group"]
+    assert by["90254593781791@lid"]["name"] == "Siti"  # their WhatsApp name when no saved name
+    assert by["60199999999@c.us"]["name"] == "Abu" and by["60199999999@c.us"]["last"]["text"] == "hello"
     calls.clear()
-    await whatsapp.waha_chats(cfg)
-    assert len(calls) == 1 and "/overview" not in calls[0]  # skipped while it is slow
+    await whatsapp.waha_chats(cfg)  # warm: names, groups and unchanged last messages cached
+    assert len(calls) == 1 and calls[0].startswith("/api/default/chats?")

@@ -835,40 +835,137 @@ def message_row(m: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-OVERVIEW_WAIT = 6.0  # seconds the chats overview may take before the plain list is used
-OVERVIEW_REST = 600.0  # after a slow or failed overview, use the plain list for this long
-_overview_slow_until = 0.0
+# The chat list (20 Dec 2026). WAHA's /chats/overview hangs on one bad chat (15-60 s), and
+# the plain /chats list (0.04 s) has no names or last messages, so the page showed numbers.
+# Now: the plain list for the order, the saved contact names (0.07 s) and group subjects
+# (1.5 s) cached for minutes, and each chat's newest message fetched in parallel (17 chats in
+# 0.6 s) and cached until the chat moves. A cold list takes ~1.5 s, a warm one ~0.1 s.
+NAMES_TTL = 300.0
+GROUPS_TTL = 600.0
+LAST_WAIT = 4.0  # seconds for one chat's newest message
+LAST_PARALLEL = 10
+_names: dict[str, tuple[float, dict[str, str]]] = {}
+_groups: dict[str, tuple[float, dict[str, str]]] = {}
+_last: dict[str, tuple[Any, dict[str, Any]]] = {}  # chat -> (its timestamp, newest message)
+
+
+def _canon(cid: str) -> str:
+    """One spelling per person chat: 6012...@s.whatsapp.net and 6012...@c.us are the same."""
+    return cid[: -len("@s.whatsapp.net")] + "@c.us" if cid.endswith("@s.whatsapp.net") else cid
+
+
+def _skip_chat(cid: str) -> bool:
+    if cid == "status@broadcast" or cid.endswith("@newsletter"):
+        return True
+    num = cid.split("@")[0]
+    return cid.endswith(("@c.us", "@s.whatsapp.net")) and len(digits(num)) < 6
+
+
+async def _contact_names(cfg: Config) -> dict[str, str]:
+    """Saved names (else the person's own WhatsApp name) by chat id: number@c.us and @lid."""
+    import time
+
+    key = f"{cfg.base_url}|{cfg.session}"
+    got = _names.get(key)
+    if got and time.monotonic() - got[0] < NAMES_TTL:
+        return got[1]
+    rows = await _waha(cfg, "GET", f"/api/contacts/all?session={cfg.session}&limit=5000")
+    out: dict[str, str] = {}
+    for c in rows or []:
+        if not isinstance(c, dict):
+            continue
+        saved = str(c.get("name") or "").strip()
+        if saved.startswith("@"):  # a username, not a saved name
+            saved = ""
+        name = saved or str(c.get("pushname") or c.get("verifiedName") or "").strip()
+        if not name:
+            continue
+        for ident in (c.get("id"), c.get("lid"), c.get("phoneNumber")):
+            if ident:
+                out[_canon(str(ident))] = name
+    _names[key] = (time.monotonic(), out)
+    return out
+
+
+async def _group_names(cfg: Config) -> dict[str, str]:
+    import time
+
+    key = f"{cfg.base_url}|{cfg.session}"
+    got = _groups.get(key)
+    if got and time.monotonic() - got[0] < GROUPS_TTL:
+        return got[1]
+    rows = await _waha(cfg, "GET", f"/api/{cfg.session}/groups?limit=1000")
+    items = rows.values() if isinstance(rows, dict) else (rows or [])
+    out = {
+        str(g.get("id")): str(g.get("subject") or g.get("name") or "")
+        for g in items
+        if isinstance(g, dict) and g.get("id")
+    }
+    _groups[key] = (time.monotonic(), out)
+    return out
+
+
+async def _newest(cfg: Config, cid: str, ts: Any, gate: asyncio.Semaphore) -> dict[str, Any]:
+    """A chat's newest message, cached until the chat's timestamp moves."""
+    from urllib.parse import quote
+
+    hit = _last.get(cid)
+    if hit and hit[0] == ts and ts:
+        return hit[1]
+    async with gate:
+        try:
+            rows = await asyncio.wait_for(
+                _waha(
+                    cfg,
+                    "GET",
+                    f"/api/{cfg.session}/chats/{quote(cid, safe='@.')}/messages"
+                    "?limit=1&downloadMedia=false",
+                ),
+                LAST_WAIT,
+            )
+        except (TimeoutError, httpx.HTTPError, WhatsAppError):
+            return hit[1] if hit else {}
+    msg = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
+    _last[cid] = (ts, msg)
+    return msg
 
 
 async def waha_chats(cfg: Config, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
-    """The newest chats first: WAHA's chats overview (last message included), else the plain
-    chat list. 19 Dec 2026: on WAHA 2026.12 the overview hung for over a minute and the page's
-    chat list never loaded (502); it now gets OVERVIEW_WAIT seconds, and after a slow one the
-    plain list (0.3 s) is used for OVERVIEW_REST seconds."""
-    import time
+    """The newest chats first, each with its saved name (or WhatsApp name, or group subject)
+    and its newest message. See the note above NAMES_TTL."""
 
-    global _overview_slow_until
-    q = f"limit={max(1, min(limit, 100))}&offset={max(0, offset)}"
-    rows: Any = None
-    if time.monotonic() >= _overview_slow_until:
+    async def safe(coro: Any) -> dict[str, str]:
         try:
-            rows = await asyncio.wait_for(
-                _waha(cfg, "GET", f"/api/{cfg.session}/chats/overview?{q}"), OVERVIEW_WAIT
-            )
-        except (TimeoutError, httpx.HTTPError):
-            _overview_slow_until = time.monotonic() + OVERVIEW_REST
-            log.warning("WAHA chats overview too slow: using the plain chat list")
-        except WhatsAppError as e:
-            if e.status not in (404, 405) and e.status < 500:
-                raise
-            _overview_slow_until = time.monotonic() + OVERVIEW_REST
-    if rows is None:
-        rows = await _waha(
-            cfg,
-            "GET",
-            f"/api/{cfg.session}/chats?{q}&sortBy=conversationTimestamp&sortOrder=desc",
-        )
-    return [chat_row(c) for c in rows or [] if isinstance(c, dict)]
+            return await asyncio.wait_for(coro, 6.0)
+        except Exception:  # noqa: BLE001 - names are a nicety: numbers still show
+            log.warning("WAHA names not available", exc_info=True)
+            return {}
+
+    q = f"limit={max(1, min(limit, 100))}&offset={max(0, offset)}"
+    plain = await _waha(
+        cfg, "GET", f"/api/{cfg.session}/chats?{q}&sortBy=conversationTimestamp&sortOrder=desc"
+    )
+    rows = [
+        c for c in plain or [] if isinstance(c, dict) and not _skip_chat(str(c.get("id") or ""))
+    ]
+    gate = asyncio.Semaphore(LAST_PARALLEL)
+    names, groups, *lasts = await asyncio.gather(
+        safe(_contact_names(cfg)),
+        safe(_group_names(cfg)),
+        *[_newest(cfg, str(c.get("id")), c.get("conversationTimestamp"), gate) for c in rows],
+    )
+    out = []
+    for c, last in zip(rows, lasts, strict=True):
+        raw_id = str(c.get("id") or "")
+        cid = _canon(raw_id)
+        name = groups.get(raw_id) or names.get(cid) or names.get(raw_id) or ""
+        if not name and last and not last.get("fromMe"):
+            data = last.get("_data") or {}
+            name = str(data.get("pushName") or data.get("notifyName") or "")
+        if not name and cid.endswith("@c.us"):
+            name = "+" + digits(cid.split("@")[0])
+        out.append(chat_row({**c, "id": cid, "name": name, "lastMessage": last, "_chat": c}))
+    return out
 
 
 async def waha_messages(
